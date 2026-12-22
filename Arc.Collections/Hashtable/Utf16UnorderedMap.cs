@@ -327,26 +327,11 @@ public class Utf16UnorderedMap<TValue> : IEnumerable<KeyValuePair<string, TValue
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetValue(ReadOnlySpan<char> key, [MaybeNullWhen(false)] out TValue value)
     {
-        var hashCode = GetHashCode(key);
-        var i = this.GetBucket(hashCode) - 1;
-        var nodes = this._nodes;
-        uint collisionCount = 0;
-
-        while ((uint)i < (uint)nodes.Length)
+        ref var found = ref this.FindValue(key, GetHashCode(key), null);
+        if (!Unsafe.IsNullRef(ref found))
         {
-            ref var node = ref nodes[i];
-            if (node.hashCode == hashCode &&
-                key.SequenceEqual(node.key.AsSpan()))
-            {
-                value = node.value;
-                return true;
-            }
-
-            i = node.next;
-            if (++collisionCount > (uint)nodes.Length)
-            {
-                ThrowConcurrentOperationsNotSupported();
-            }
+            value = found;
+            return true;
         }
 
         value = default;
@@ -367,44 +352,7 @@ public class Utf16UnorderedMap<TValue> : IEnumerable<KeyValuePair<string, TValue
     public ref TValue GetValueRefOrAddDefault(string key, out bool exists)
     {
         ArgumentNullException.ThrowIfNull(key);
-
-        var nodes = this._nodes;
-        var hashCode = GetHashCode(key.AsSpan());
-        ref var bucket = ref this.GetBucket(hashCode);
-        var i = bucket - 1;
-        uint collisionCount = 0;
-
-        while ((uint)i < (uint)nodes.Length)
-        {
-            ref var existing = ref nodes[i];
-            if (existing.hashCode == hashCode && key == existing.key)
-            {
-                exists = true;
-                return ref existing.value;
-            }
-
-            i = existing.next;
-            if (++collisionCount > (uint)nodes.Length)
-            {
-                ThrowConcurrentOperationsNotSupported();
-            }
-        }
-
-        var index = this.GetNewNodeIndex();
-
-        // Resize may have replaced both arrays: re-fetch them. Note that ref-reassigning
-        // a ref parameter inside the callee would NOT update this method's ref local,
-        // so the re-fetch must happen here, in the caller.
-        nodes = this._nodes;
-        bucket = ref this.GetBucket(hashCode);
-        ref var node = ref nodes[index];
-        node.hashCode = hashCode;
-        node.next = bucket - 1;
-        node.key = key;
-        node.value = default!;
-        bucket = index + 1;
-        exists = false;
-        return ref node.value;
+        return ref this.GetValueRefOrAddDefault(key, out exists, key);
     }
 
     /// <summary>
@@ -419,49 +367,7 @@ public class Utf16UnorderedMap<TValue> : IEnumerable<KeyValuePair<string, TValue
     /// while using the reference; these operations can invalidate it.
     /// </returns>
     public ref TValue GetValueRefOrAddDefault(ReadOnlySpan<char> key, out bool exists)
-    {
-        var nodes = this._nodes;
-        var hashCode = GetHashCode(key);
-        ref var bucket = ref this.GetBucket(hashCode);
-        var i = bucket - 1;
-        uint collisionCount = 0;
-
-        while ((uint)i < (uint)nodes.Length)
-        {
-            ref var existing = ref nodes[i];
-            if (existing.hashCode == hashCode &&
-                key.SequenceEqual(existing.key.AsSpan()))
-            {
-                exists = true;
-                return ref existing.value;
-            }
-
-            i = existing.next;
-            if (++collisionCount > (uint)nodes.Length)
-            {
-                ThrowConcurrentOperationsNotSupported();
-            }
-        }
-
-        // Allocate only after confirming that the key does not already exist, and before
-        // claiming a node, so that a failed copy leaves the map unchanged.
-        var stringKey = key.ToString();
-        var index = this.GetNewNodeIndex();
-
-        // Resize may have replaced both arrays: re-fetch them. Note that ref-reassigning
-        // a ref parameter inside the callee would NOT update this method's ref local,
-        // so the re-fetch must happen here, in the caller.
-        nodes = this._nodes;
-        bucket = ref this.GetBucket(hashCode);
-        ref var node = ref nodes[index];
-        node.hashCode = hashCode;
-        node.next = bucket - 1;
-        node.key = stringKey;
-        node.value = default!;
-        bucket = index + 1;
-        exists = false;
-        return ref node.value;
-    }
+        => ref this.GetValueRefOrAddDefault(key, out exists, null);
 
     [MemberNotNull(nameof(_buckets), nameof(_nodes))]
     private void Initialize(uint minimumCapacity)
@@ -476,97 +382,78 @@ public class Utf16UnorderedMap<TValue> : IEnumerable<KeyValuePair<string, TValue
     private bool TryInsert(string key, TValue value, bool overwrite)
     {
         ArgumentNullException.ThrowIfNull(key);
+        return this.TryInsert(key, value, overwrite, key);
+    }
 
-        var nodes = this._nodes;
-        var hashCode = GetHashCode(key.AsSpan());
-        ref var bucket = ref this.GetBucket(hashCode);
-        var i = bucket - 1;
-        uint collisionCount = 0;
-
-        while ((uint)i < (uint)nodes.Length)
+    private bool TryInsert(ReadOnlySpan<char> key, TValue value, bool overwrite, string? originalKey = null)
+    {
+        var hash = GetHashCode(key);
+        ref var found = ref this.FindValue(key, hash, originalKey);
+        if (!Unsafe.IsNullRef(ref found))
         {
-            ref var existing = ref nodes[i];
-            if (existing.hashCode == hashCode && key == existing.key)
+            if (overwrite)
             {
-                if (overwrite)
-                {
-                    existing.value = value;
-                    return true;
-                }
-
-                return false;
+                found = value;
             }
 
-            i = existing.next;
+            return overwrite;
+        }
+
+        this.AddNew(originalKey ?? key.ToString(), hash, value);
+        return true;
+    }
+
+    private ref TValue GetValueRefOrAddDefault(ReadOnlySpan<char> key, out bool exists, string? originalKey)
+    {
+        var hash = GetHashCode(key);
+        ref TValue found = ref this.FindValue(key, hash, originalKey);
+        if (!Unsafe.IsNullRef(ref found))
+        {
+            exists = true;
+            return ref found;
+        }
+
+        exists = false;
+        return ref this.AddNew(originalKey ?? key.ToString(), hash, default!);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref TValue FindValue(ReadOnlySpan<char> key, uint hash, string? originalKey)
+    {
+        var nodes = this._nodes;
+        var index = this.GetBucket(hash) - 1;
+        uint collisionCount = 0;
+        while ((uint)index < (uint)nodes.Length)
+        {
+            ref var node = ref nodes[index];
+            if (node.hashCode == hash &&
+                (originalKey is null ? key.SequenceEqual(node.key) : originalKey == node.key))
+            {
+                return ref node.value;
+            }
+
+            index = node.next;
             if (++collisionCount > (uint)nodes.Length)
             {
                 ThrowConcurrentOperationsNotSupported();
             }
         }
 
-        var index = this.GetNewNodeIndex();
+        return ref Unsafe.NullRef<TValue>();
+    }
 
-        // Resize may have replaced both arrays: re-fetch them. Note that ref-reassigning
-        // a ref parameter inside the callee would NOT update this method's ref local,
-        // so the re-fetch must happen here, in the caller.
-        nodes = this._nodes;
-        bucket = ref this.GetBucket(hashCode);
-        ref var node = ref nodes[index];
-        node.hashCode = hashCode;
+    private ref TValue AddNew(string key, uint hash, TValue value)
+    {
+        // GetNewNodeIndex can resize both arrays. Take their references after it returns.
+        var index = this.GetNewNodeIndex();
+        ref var node = ref this._nodes[index];
+        ref var bucket = ref this.GetBucket(hash);
+        node.hashCode = hash;
         node.next = bucket - 1;
         node.key = key;
         node.value = value;
         bucket = index + 1;
-        return true;
-    }
-
-    private bool TryInsert(ReadOnlySpan<char> key, TValue value, bool overwrite)
-    {
-        var nodes = this._nodes;
-        var hashCode = GetHashCode(key);
-        ref var bucket = ref this.GetBucket(hashCode);
-        var i = bucket - 1;
-        uint collisionCount = 0;
-
-        while ((uint)i < (uint)nodes.Length)
-        {
-            ref var existing = ref nodes[i];
-            if (existing.hashCode == hashCode &&
-                key.SequenceEqual(existing.key.AsSpan()))
-            {
-                if (overwrite)
-                {
-                    existing.value = value;
-                    return true;
-                }
-
-                return false;
-            }
-
-            i = existing.next;
-            if (++collisionCount > (uint)nodes.Length)
-            {
-                ThrowConcurrentOperationsNotSupported();
-            }
-        }
-
-        // Allocate only after confirming that the key does not already exist, and before
-        // claiming a node, so that a failed copy leaves the map unchanged.
-        var stringKey = key.ToString();
-        var index = this.GetNewNodeIndex();
-
-        // Resize may have replaced both arrays: re-fetch them. Note that ref-reassigning
-        // a ref parameter inside the callee would NOT update this method's ref local,
-        // so the re-fetch must happen here, in the caller.
-        nodes = this._nodes;
-        bucket = ref this.GetBucket(hashCode);
-        ref var node = ref nodes[index];
-        node.hashCode = hashCode;
-        node.next = bucket - 1;
-        node.key = stringKey;
-        node.value = value;
-        bucket = index + 1;
-        return true;
+        return ref node.value;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

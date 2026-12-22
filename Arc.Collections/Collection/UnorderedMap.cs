@@ -221,8 +221,7 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
                 return this.nodes[index].value;
             }
 
-            ThrowKeyNotFound();
-            return default!;
+            return CollectionHelper.ThrowKeyNotFound<TValue>();
         }
 
         set => this.SetValue(key, value);
@@ -1832,11 +1831,6 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
             ? EqualityComparer<TKey>.Default.Equals(x, y)
             : comparer.Equals(x, y);
     }
-
-    [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ThrowKeyNotFound()
-        => throw new KeyNotFoundException();
 
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]

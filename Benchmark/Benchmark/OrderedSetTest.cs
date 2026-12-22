@@ -56,24 +56,6 @@ public class OrderedSetTest
     public OrderedMap<int, int>.Node Node11 = default!;
     public OrderedMap<int, int>.Node Node55 = default!;
 
-    static System.Collections.Generic.IEnumerable<int> GetUniqRandomNumbers(int rangeBegin, int rangeEnd, int count)
-    {
-        var work = new int[rangeEnd - rangeBegin + 1];
-        for (int n = rangeBegin, i = 0; n <= rangeEnd; n++, i++)
-        {
-            work[i] = n;
-        }
-
-        var rnd = new Random(1286);
-        for (int resultPos = 0; resultPos < count; resultPos++)
-        {
-            int nextResultPos = rnd.Next(resultPos, work.Length);
-            (work[resultPos], work[nextResultPos]) = (work[nextResultPos], work[resultPos]);
-        }
-
-        return work.Take(count);
-    }
-
     public OrderedSetTest()
     {
     }
@@ -81,19 +63,16 @@ public class OrderedSetTest
     [GlobalSetup]
     public void Setup()
     {
-        this.IntArray = GetUniqRandomNumbers(-Length, +Length, Length).ToArray();
+        this.IntArray = BenchmarkHelper.GetUniqueRandomNumbers(new Random(1286), -this.Length, this.Length, this.Length).ToArray();
 
         foreach (var x in this.IntArray)
         {
             this.IntSetRef.Add(x);
-        }
-
-        foreach (var x in this.IntArray)
-        {
             this.IntSet.Add(x, x);
             // Debug.Assert(this.IntSet.Validate());
         }
 
+        this.IntSetRef.UnionWith([0, 7, 11, 55]);
         (this.Node0, _) = this.IntSet.Add(0, 0);
         (this.Node7, _) = this.IntSet.Add(7, 7);
         (this.Node11, _) = this.IntSet.Add(11, 11);

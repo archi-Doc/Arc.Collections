@@ -64,15 +64,11 @@ public sealed class KeyedObjectCache<TKey, TObject> : IDisposable
         /// it is disposed when it implements <see cref="IDisposable"/>.
         /// </summary>
         /// <returns>An empty <see cref="Lease"/> for the same cache and key; disposing it does nothing.</returns>
+        /// <remarks>If insertion throws, disposal of the leased object is still attempted.
+        /// If both operations throw, an <see cref="AggregateException"/> contains both errors.</remarks>
         public Lease Return()
         {
-            if (this.hasObject &&
-                !this.Cache.TryAdd(this.Key, this.Object!) &&
-                this.Object is IDisposable disposable)
-            {// Not cached and therefore no longer owned by anyone.
-                disposable.Dispose();
-            }
-
+            this.Dispose();
             return new(this.Cache, this.Key, default, false);
         }
 
@@ -80,7 +76,36 @@ public sealed class KeyedObjectCache<TKey, TObject> : IDisposable
         /// Returns the object to the cache (<see cref="Return"/> and <see cref="Dispose"/> are the same).
         /// </summary>
         public void Dispose()
-            => this.Return();
+        {
+            if (!this.hasObject)
+            {
+                return;
+            }
+
+            bool cached;
+            try
+            {
+                cached = this.Cache.TryAdd(this.Key, this.Object!);
+            }
+            catch (Exception insertionError)
+            {
+                try
+                {
+                    DisposeObject(this.Object!);
+                }
+                catch (Exception disposalError)
+                {
+                    throw new AggregateException(insertionError, disposalError);
+                }
+
+                throw;
+            }
+
+            if (!cached)
+            {
+                DisposeObject(this.Object!);
+            }
+        }
     }
 
     private struct Entry

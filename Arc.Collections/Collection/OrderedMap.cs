@@ -320,8 +320,7 @@ public class OrderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>>
                 return node.Value;
             }
 
-            ThrowKeyNotFound();
-            return default!;
+            return CollectionHelper.ThrowKeyNotFound<TValue>();
         }
 
         set
@@ -1837,11 +1836,6 @@ public class OrderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>>
         left.Right = node;
         node.Parent = left;
     }
-
-    [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ThrowKeyNotFound()
-        => throw new KeyNotFoundException();
 
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]

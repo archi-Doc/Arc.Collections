@@ -406,6 +406,41 @@ public class UtfHashtableQualityTest
     }
 
     [Fact]
+    public void MapLookupsDistinguishStoredNullFromAMissingKey()
+    {
+        var utf8 = new Utf8UnorderedMap<string?>();
+        var bytes = "original"u8.ToArray();
+        Assert.True(utf8.TryAdd(bytes, null));
+        Assert.True(utf8.TryGetValue("original"u8, out var value));
+        Assert.Null(value);
+        Assert.False(utf8.TryAdd("original"u8, "duplicate"));
+        ref var byteSlot = ref utf8.GetValueRefOrAddDefault("original"u8, out var exists);
+        Assert.True(exists);
+        Assert.Null(byteSlot);
+        byteSlot = "updated";
+        Assert.Equal("updated", utf8[bytes]);
+        Assert.Same(bytes, Assert.Single(utf8).Key);
+
+        var utf16 = new Utf16UnorderedMap<string?>();
+        var text = new string("original".AsSpan());
+        Assert.True(utf16.TryAdd(text, null));
+        Assert.True(utf16.TryGetValue("original".AsSpan(), out value));
+        Assert.Null(value);
+        Assert.False(utf16.TryAdd("original", "duplicate"));
+        ref var charSlot = ref utf16.GetValueRefOrAddDefault("original", out exists);
+        Assert.True(exists);
+        Assert.Null(charSlot);
+        charSlot = "updated";
+        Assert.Equal("updated", utf16[text]);
+        Assert.Same(text, Assert.Single(utf16).Key);
+
+        Assert.False(utf8.TryGetValue("missing"u8, out value));
+        Assert.Null(value);
+        Assert.False(utf16.TryGetValue("missing".AsSpan(), out value));
+        Assert.Null(value);
+    }
+
+    [Fact]
     public void SpanOperationsOnExistingKeysDoNotAllocate()
     {
         var utf8Map = new Utf8UnorderedMap<int>();

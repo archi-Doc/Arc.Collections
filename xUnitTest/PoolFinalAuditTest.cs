@@ -9,6 +9,20 @@ namespace XunitTest;
 
 public class PoolFinalAuditTest
 {
+    [Fact]
+    public void ObjectPoolRejectsNullAndCanStillRentAndReturn()
+    {
+        var item = new object();
+        var calls = 0;
+        using var pool = new ObjectPool<object>(() => ++calls == 1 ? null! : item);
+        Assert.Throws<ArgumentNullException>("instance", () => pool.Return(null!));
+        Assert.Throws<InvalidOperationException>(() => pool.Rent());
+        Assert.Same(item, pool.Rent());
+        pool.Return(item);
+        Assert.Same(item, pool.Rent());
+        Assert.Equal(2, calls);
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(3)]
@@ -77,6 +91,35 @@ public class PoolFinalAuditTest
         Assert.Equal(1, last.DisposeCount);
         Assert.Equal(0, cache.Count);
         taken.Dispose();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LeaseDisposesItsObjectWhenEvictionThrows(bool leasedObjectThrows)
+    {
+        using var cache = new KeyedObjectCache<int, Disposable>(1);
+        var evicted = new Disposable(error: new InvalidOperationException("eviction"));
+        var incoming = new Disposable(error: leasedObjectThrows ? new FormatException("leased object") : null);
+        Assert.True(cache.TryAdd(1, evicted));
+        var lease = cache.CreateLease(2, incoming);
+
+        if (leasedObjectThrows)
+        {
+            var error = Assert.Throws<AggregateException>(lease.Dispose);
+            Assert.Collection(error.InnerExceptions,
+                first => Assert.Same(evicted.Error, first),
+                second => Assert.Same(incoming.Error, second));
+        }
+        else
+        {
+            Assert.Same(evicted.Error, Assert.Throws<InvalidOperationException>(() => lease.Return()));
+        }
+
+        Assert.Equal(1, evicted.DisposeCount);
+        Assert.Equal(1, incoming.DisposeCount);
+        Assert.Equal(0, cache.Count);
+        Assert.True(cache.TryAdd(2, new()));
     }
 
     [Fact]

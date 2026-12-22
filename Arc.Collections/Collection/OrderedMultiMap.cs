@@ -366,8 +366,7 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
                 return node.Value;
             }
 
-            ThrowKeyNotFound();
-            return default!;
+            return CollectionHelper.ThrowKeyNotFound<TValue>();
         }
 
         set => this.Add(key, value);
@@ -2278,11 +2277,6 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
         left.Right = node;
         node.Parent = left;
     }
-
-    [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ThrowKeyNotFound()
-        => throw new KeyNotFoundException();
 
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]

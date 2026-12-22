@@ -162,10 +162,10 @@ public class OrderedList<T> : UnorderedList<T>, IList<T>, IReadOnlyList<T>
         ArgumentNullException.ThrowIfNull(collection);
         if (collection is ICollection<T> c)
         {
-            if (c.Count > 0)
+            var start = this.size;
+            base.AddRange(c); // Bulk copy; also handles a collection that is this list.
+            if (this.size > start)
             {
-                var start = this.size;
-                base.AddRange(c); // Bulk copy; also handles a collection that is this list.
                 this.MergeAppended(start);
             }
         }

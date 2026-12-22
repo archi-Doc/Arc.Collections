@@ -15,6 +15,24 @@ public class SlidingCircularQualityTest
 
     #region SlidingList
 
+    [Fact]
+    public void SlidingListNonGenericCurrentRequiresALivePosition()
+    {
+        var list = new SlidingList<string>(3);
+        list.Add("live");
+        var enumerator = ((IEnumerable)list).GetEnumerator();
+        Assert.Throws<InvalidOperationException>(() => enumerator.Current);
+        Assert.True(enumerator.MoveNext());
+        Assert.Equal("live", enumerator.Current);
+        Assert.False(enumerator.MoveNext());
+        Assert.Throws<InvalidOperationException>(() => enumerator.Current);
+        enumerator.Reset();
+        Assert.Throws<InvalidOperationException>(() => enumerator.Current);
+        Assert.True(enumerator.MoveNext());
+        list.Clear();
+        Assert.Throws<InvalidOperationException>(() => enumerator.Current);
+    }
+
     [Theory]
     [InlineData(-1)]
     [InlineData(int.MinValue)]

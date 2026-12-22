@@ -275,12 +275,7 @@ public ref struct SequenceBuilder<T>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int GetNextChunkCapacity(int currentCapacity)
     {
-        if (currentCapacity >= MaxChunkCapacity)
-        {
-            return currentCapacity;
-        }
-
-        if (currentCapacity > MaxChunkCapacity / 2)
+        if (currentCapacity >= MaxChunkCapacity / 2)
         {
             return MaxChunkCapacity;
         }

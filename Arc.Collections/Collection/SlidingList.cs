@@ -137,34 +137,7 @@ public class SlidingList<T> : IList<T>, IReadOnlyList<T>
         }
 
         var array = new T[count];
-        if (count == this.consumed)
-        {// No holes: bulk copy (1 or 2 memmove).
-            CopyWindow(this.items, this.headIndex, count, array!);
-            return array;
-        }
-
-        var items = this.items;
-        var length = items.Length;
-        var i = this.headIndex;
-        var j = 0;
-        for (var remaining = this.consumed; remaining > 0; remaining--)
-        {
-            var item = items[i];
-            if (++i == length)
-            {
-                i = 0;
-            }
-
-            if (item is not null)
-            {
-                array[j] = item;
-                if (++j == count)
-                {
-                    break;
-                }
-            }
-        }
-
+        this.CopyLiveItems(array, 0, count);
         return array;
     }
 
@@ -194,7 +167,7 @@ public class SlidingList<T> : IList<T>, IReadOnlyList<T>
         }
 
         var array = capacity == 0 ? Array.Empty<T?>() : new T?[capacity];
-        CopyWindow(items, this.headIndex, this.consumed, array);
+        CopyWindow(items, this.headIndex, this.consumed, array, 0);
         this.items = array;
         this.headIndex = 0; // startPosition is unchanged: it still designates items[0].
         this.version++;
@@ -389,14 +362,46 @@ public class SlidingList<T> : IList<T>, IReadOnlyList<T>
         return (int)(index < length ? index : index - length);
     }
 
+    private void CopyLiveItems(T[] array, int arrayIndex, int count)
+    {
+        if (count == this.consumed)
+        {
+            CopyWindow(this.items, this.headIndex, count, array!, arrayIndex);
+            return;
+        }
+
+        var source = this.items;
+        var length = source.Length;
+        var i = this.headIndex;
+        var j = arrayIndex;
+        for (var remaining = this.consumed; remaining > 0; remaining--)
+        {
+            var item = source[i];
+            if (++i == length)
+            {
+                i = 0;
+            }
+
+            if (item is not null)
+            {
+                array[j++] = item;
+                if (j - arrayIndex == count)
+                {
+                    break;
+                }
+            }
+        }
+    }
+
     /// <summary>
-    /// Copies a window of a ring buffer to the head of a destination array, unwrapping it into one or two block copies.
+    /// Copies a window of a ring buffer to a destination array in one or two block copies.
     /// </summary>
     /// <param name="source">The ring buffer to copy from.</param>
     /// <param name="head">The index in <paramref name="source"/> at which the window starts.</param>
     /// <param name="consumed">The number of slots to copy. It must not exceed the length of either array.</param>
     /// <param name="destination">The array to copy to.</param>
-    private static void CopyWindow(T?[] source, int head, int consumed, T?[] destination)
+    /// <param name="destinationIndex">The index at which copying begins.</param>
+    private static void CopyWindow(T?[] source, int head, int consumed, T?[] destination, int destinationIndex)
     {
         if (consumed == 0)
         {
@@ -406,12 +411,12 @@ public class SlidingList<T> : IList<T>, IReadOnlyList<T>
         var first = source.Length - head;
         if (first >= consumed)
         {
-            Array.Copy(source, head, destination, 0, consumed);
+            Array.Copy(source, head, destination, destinationIndex, consumed);
         }
         else
         {
-            Array.Copy(source, head, destination, 0, first);
-            Array.Copy(source, 0, destination, first, consumed - first);
+            Array.Copy(source, head, destination, destinationIndex, first);
+            Array.Copy(source, 0, destination, destinationIndex + first, consumed - first);
         }
     }
 
@@ -480,49 +485,9 @@ public class SlidingList<T> : IList<T>, IReadOnlyList<T>
             throw ThrowHelper.ArrayTooSmall();
         }
 
-        if (count == 0)
+        if (count > 0)
         {
-            return;
-        }
-
-        if (count == this.consumed)
-        {// No holes: bulk copy.
-            var items = this.items;
-            var head = this.headIndex;
-            var first = items.Length - head;
-            if (first >= count)
-            {
-                Array.Copy(items, head, array, arrayIndex, count);
-            }
-            else
-            {
-                Array.Copy(items, head, array, arrayIndex, first);
-                Array.Copy(items, 0, array, arrayIndex + first, count - first);
-            }
-
-            return;
-        }
-
-        var source = this.items;
-        var length = source.Length;
-        var i = this.headIndex;
-        var j = arrayIndex;
-        for (var remaining = this.consumed; remaining > 0; remaining--)
-        {
-            var item = source[i];
-            if (++i == length)
-            {
-                i = 0;
-            }
-
-            if (item is not null)
-            {
-                array[j++] = item;
-                if (j - arrayIndex == count)
-                {
-                    break;
-                }
-            }
+            this.CopyLiveItems(array, arrayIndex, count);
         }
     }
 
@@ -684,9 +649,9 @@ public class SlidingList<T> : IList<T>, IReadOnlyList<T>
     public struct Enumerator : IEnumerator<T>, IEnumerator
     {
         private readonly SlidingList<T> list;
+        private readonly int version;
         private int index; // The index in items.
         private int remaining; // The number of slots left to scan.
-        private int version;
         private T? current;
 
         /// <summary>
@@ -757,7 +722,18 @@ public class SlidingList<T> : IList<T>, IReadOnlyList<T>
         public T Current => this.current!;
 
         /// <inheritdoc cref="Current"/>
-        object IEnumerator.Current => this.current!;
+        object IEnumerator.Current
+        {
+            get
+            {
+                if (this.version != this.list.version)
+                {
+                    throw ThrowHelper.VersionMismatch();
+                }
+
+                return this.current ?? throw new InvalidOperationException("The enumerator is not positioned on an element.");
+            }
+        }
 
         /// <summary>
         /// Sets the enumerator back to its initial position, before the first element.
