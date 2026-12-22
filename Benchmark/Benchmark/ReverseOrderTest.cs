@@ -13,24 +13,6 @@ public class ReverseOrderTest
 
     public int[] IntArray = default!;
 
-    static System.Collections.Generic.IEnumerable<int> GetUniqRandomNumbers(int rangeBegin, int rangeEnd, int count)
-    {
-        var work = new int[rangeEnd - rangeBegin + 1];
-        for (int n = rangeBegin, i = 0; n <= rangeEnd; n++, i++)
-        {
-            work[i] = n;
-        }
-
-        var rnd = new Random(1286);
-        for (int resultPos = 0; resultPos < count; resultPos++)
-        {
-            int nextResultPos = rnd.Next(resultPos, work.Length);
-            (work[resultPos], work[nextResultPos]) = (work[nextResultPos], work[resultPos]);
-        }
-
-        return work.Take(count);
-    }
-
     public ReverseOrderTest()
     {
     }
@@ -38,7 +20,7 @@ public class ReverseOrderTest
     [GlobalSetup]
     public void Setup()
     {
-        this.IntArray = GetUniqRandomNumbers(-Length, +Length, Length).ToArray();
+        this.IntArray = BenchmarkHelper.GetUniqueRandomNumbers(new Random(1286), -this.Length, this.Length, this.Length).ToArray();
     }
 
     [GlobalCleanup]

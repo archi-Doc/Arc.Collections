@@ -1,6 +1,5 @@
 using System;
 using System.Linq;
-using System.Text;
 using Arc;
 using Arc.Collections;
 
@@ -25,7 +24,7 @@ class Program
         Require(lines.SequenceEqual(["one", "two", "three"]), nameof(BaseHelper.SplitLines));
 
         Require(BaseHelper.CountDecimalChars(int.MinValue) == 11, nameof(BaseHelper.CountDecimalChars));
-        Require(BaseHelper.GetCompleteUtf8Length(Encoding.UTF8.GetBytes("abc")) == 3, nameof(BaseHelper.GetCompleteUtf8Length));
+        Require(BaseHelper.GetCompleteUtf8Length("abc"u8) == 3, nameof(BaseHelper.GetCompleteUtf8Length));
         Require(XxHash3Slim.Hash64("abc") != 0, nameof(XxHash3Slim.Hash64));
     }
 

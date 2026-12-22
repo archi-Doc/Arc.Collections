@@ -2,8 +2,8 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using Arc.Collections;
+using Benchmark;
 using Xunit;
 
 #pragma warning disable CS8714 // The type cannot be used as type parameter in the generic type or method. Nullability of type argument doesn't match 'notnull' constraint.
@@ -74,40 +74,13 @@ public static class TestHelper
     }
 
     public static void Shuffle<T>(Random r, T[] array)
-    {
-        var n = array.Length;
-        while (n > 1)
-        {
-            n--;
-            var m = r.Next(n + 1);
-            (array[m], array[n]) = (array[n], array[m]);
-        }
-    }
+        => BenchmarkHelper.Shuffle(r, array);
 
-    public static System.Collections.Generic.IEnumerable<int> GetUniqueRandomNumbers(Random r, int start, int end, int count)
-    {
-        var work = new int[end - start + 1];
-        for (int n = start, i = 0; n <= end; n++, i++)
-        {
-            work[i] = n;
-        }
+    public static IEnumerable<int> GetUniqueRandomNumbers(Random r, int start, int end, int count)
+        => BenchmarkHelper.GetUniqueRandomNumbers(r, start, end, count);
 
-        for (int resultPos = 0; resultPos < count; resultPos++)
-        {
-            int nextResultPos = r.Next(resultPos, work.Length);
-            (work[resultPos], work[nextResultPos]) = (work[nextResultPos], work[resultPos]);
-        }
-
-        return work.Take(count);
-    }
-
-    public static System.Collections.Generic.IEnumerable<int> GetRandomNumbers(Random r, int start, int end, int count)
-    {
-        for (var n = 0; n < count; n++)
-        {
-            yield return r.Next(start, end);
-        }
-    }
+    public static IEnumerable<int> GetRandomNumbers(Random r, int start, int end, int count)
+        => BenchmarkHelper.GetRandomNumbers(r, start, end, count);
 
     public static KeyValuePair<TKey, TValue>[] ToReverseArray<TKey, TValue>(OrderedMultiMap<TKey, TValue> map)
     {

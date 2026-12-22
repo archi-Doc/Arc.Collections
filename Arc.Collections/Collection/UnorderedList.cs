@@ -153,7 +153,20 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
 
                 // Bulk copy; also safe when the collection is this instance, because the
                 // source range [0, size) never overlaps the destination range [size, size + count).
-                c.CopyTo(this.items, size);
+                var destination = this.items;
+                try
+                {
+                    c.CopyTo(destination, size);
+                }
+                catch when (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+                {
+                    // A source may write a prefix before throwing. Clear the uncommitted slots.
+                    var end = size + count;
+                    var firstUnused = Math.Clamp(this.size, size, end);
+                    Array.Clear(destination, firstUnused, end - firstUnused);
+                    throw;
+                }
+
                 this.size = size + count;
                 this.version++;
             }
@@ -345,10 +358,9 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
 
         if (size == this.items.Length)
         {
-            this.Grow(size + 1);
+            this.GrowForInsertion(index, size);
         }
-
-        if (index < size)
+        else if (index < size)
         {
             Array.Copy(this.items, index, this.items, index + 1, size - index);
         }
@@ -618,6 +630,25 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
     }
 
     private void Grow(int min)
+        => this.Capacity = this.GetNewCapacity(min);
+
+    private void GrowForInsertion(int index, int size)
+    {
+        var newItems = new T[this.GetNewCapacity(size + 1)];
+        if (index != 0)
+        {
+            Array.Copy(this.items, newItems, index);
+        }
+
+        if (index != size)
+        {
+            Array.Copy(this.items, index, newItems, index + 1, size - index);
+        }
+
+        this.items = newItems;
+    }
+
+    private int GetNewCapacity(int min)
     {
         if ((uint)min > (uint)Array.MaxLength)
         {
@@ -639,7 +670,7 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
             newCapacity = min;
         }
 
-        this.Capacity = newCapacity;
+        return newCapacity;
     }
 
     [DoesNotReturn]

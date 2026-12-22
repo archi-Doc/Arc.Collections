@@ -1,6 +1,9 @@
 ﻿// Copyright (c) All contributors. All rights reserved. Licensed under the MIT license.
 
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Arc.Collections;
 
@@ -127,4 +130,9 @@ public static class CollectionHelper
 
         return GetPrime(newSize);
     }
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static TValue ThrowKeyNotFound<TValue>()
+        => throw new KeyNotFoundException();
 }

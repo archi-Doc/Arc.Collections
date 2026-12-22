@@ -53,6 +53,7 @@ public sealed class ObjectPool<T> : IDisposable
     /// </summary>
     /// <returns>An instance of type <typeparamref name="T"/>.</returns>
     /// <exception cref="ObjectDisposedException">The pool has been disposed.</exception>
+    /// <exception cref="InvalidOperationException">The factory returned <see langword="null"/>.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public T Rent()
     {
@@ -63,7 +64,7 @@ public sealed class ObjectPool<T> : IDisposable
             return item;
         }
 
-        return this.factory();
+        return this.factory() ?? throw new InvalidOperationException("The pool factory returned null.");
     }
 
     /// <summary>
@@ -72,11 +73,13 @@ public sealed class ObjectPool<T> : IDisposable
     /// Do not call this method multiple times on the same instance.
     /// </summary>
     /// <param name="instance">The instance to return to the pool. Must not be <see langword="null"/>.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="instance"/> is <see langword="null"/>.</exception>
     /// <exception cref="ObjectDisposedException">The pool has been disposed; <paramref name="instance"/> is not disposed.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Return(T instance)
     {
         ObjectDisposedException.ThrowIf(this.disposed, this);
+        ArgumentNullException.ThrowIfNull(instance);
 
         if (!this.queue.TryEnqueue(instance))
         {// The pool is full.

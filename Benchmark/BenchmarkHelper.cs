@@ -3,9 +3,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
-using Arc.Collections;
 
 #pragma warning disable SA1401 // Fields should be private
 #pragma warning disable SA1009
@@ -25,12 +22,12 @@ public static class BenchmarkHelper
         }
     }
 
-    public static System.Collections.Generic.IEnumerable<int> GetUniqueRandomNumbers(Random r, int start, int end, int count)
+    public static IEnumerable<int> GetUniqueRandomNumbers(Random r, int start, int end, int count)
     {
-        var work = new int[end - start + 1];
-        for (int n = start, i = 0; n <= end; n++, i++)
+        var work = new int[checked((int)((long)end - start + 1))];
+        for (var i = 0; i < work.Length; i++)
         {
-            work[i] = n;
+            work[i] = start + i;
         }
 
         for (int resultPos = 0; resultPos < count; resultPos++)
@@ -42,7 +39,7 @@ public static class BenchmarkHelper
         return work.Take(count);
     }
 
-    public static System.Collections.Generic.IEnumerable<int> GetRandomNumbers(Random r, int start, int end, int count)
+    public static IEnumerable<int> GetRandomNumbers(Random r, int start, int end, int count)
     {
         for (var n = 0; n < count; n++)
         {

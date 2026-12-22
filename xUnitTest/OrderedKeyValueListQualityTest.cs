@@ -243,6 +243,17 @@ public class OrderedKeyValueListQualityTest
     }
 
     [Fact]
+    public void SearchRejectsAnInvalidRangeFromADerivedList()
+    {
+        var list = new InspectableList();
+        list.Add("key", "value");
+        list.SetSizeBeyondStorage();
+
+        Assert.Throws<InvalidOperationException>(() => list.BinarySearch("key"));
+        Assert.Throws<InvalidOperationException>(() => list.GetUpperBound("key"));
+    }
+
+    [Fact]
     public void CapacityCanBeKeptReleasedAndRegrown()
     {
         var list = new OrderedKeyValueList<string, string>(3);
@@ -534,6 +545,8 @@ public class OrderedKeyValueListQualityTest
         public string[] KeyArray => this.keys;
 
         public string[] ValueArray => this.values;
+
+        public void SetSizeBeyondStorage() => this.size = this.keys.Length + 1;
     }
 
     private sealed record GenericOnlyKey(int Value) : IComparable<object>

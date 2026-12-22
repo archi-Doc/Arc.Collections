@@ -57,6 +57,24 @@ public class ListQualityUnorderedListTest
     }
 
     [Fact]
+    public void FailedBulkCopyReleasesPartiallyWrittenReferences()
+    {
+        var list = new InspectableList<string>(["original"]);
+        var source = new FailingCopyCollection { "temporary", "last" };
+        var enumerator = list.GetEnumerator();
+
+        Assert.Throws<InvalidOperationException>(() => list.AddRange(source));
+        Assert.Equal(["original"], list.ToArray());
+        Assert.Null(list.Items[1]);
+        Assert.True(enumerator.MoveNext());
+        Assert.Equal("original", enumerator.Current);
+        Assert.False(enumerator.MoveNext());
+
+        list.AddRange(["retry", "complete"]);
+        Assert.Equal(["original", "retry", "complete"], list.ToArray());
+    }
+
+    [Fact]
     public void AddRangeGrowsToTheRequiredCapacity()
     {
         var list = new UnorderedList<int>(new[] { 1, 2, 3, 4 });
@@ -309,6 +327,15 @@ public class ListQualityUnorderedListTest
         ordered.Add(0);
         ordered.Contains(5);
         return sum;
+    }
+
+    private sealed class FailingCopyCollection : List<string>, ICollection<string>
+    {
+        void ICollection<string>.CopyTo(string[] array, int arrayIndex)
+        {
+            array[arrayIndex] = this[0];
+            throw new InvalidOperationException("Copy interrupted.");
+        }
     }
 
     private sealed class InspectableList<T> : UnorderedList<T>
