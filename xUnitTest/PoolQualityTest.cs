@@ -253,6 +253,27 @@ public class PoolQualityTest
         second.Return();
     }
 
+    [Theory]
+    [InlineData(16383, 16384)]
+    [InlineData(16384, 16384)]
+    [InlineData(16385, 32768)]
+    [InlineData(65536, 65536)]
+    [InlineData(65537, 65537)] // Above the largest bucket.
+    public void BytePoolRentsWritableArraysOfTheExpectedLengthAtLargeSizes(int minimumLength, int expectedLength)
+    {
+        var pool = BytePool.CreateFlat(65536, 2);
+        var first = pool.Rent(minimumLength);
+        Assert.Equal(expectedLength, first.Array.Length);
+        first.Array.AsSpan().Fill(1); // Rented arrays are not cleared, so nothing is assumed about their contents.
+        Assert.Equal(-1, first.Array.AsSpan().IndexOfAnyExcept((byte)1));
+
+        var second = pool.Rent(minimumLength);
+        Assert.NotSame(first.Array, second.Array);
+        first.Return();
+        Assert.Equal(expectedLength <= 65536, ReferenceEquals(first, pool.Rent(minimumLength)));
+        second.Return();
+    }
+
     [Fact]
     public void BytePoolFactoriesUseDefaultMaximumForNonPositiveLengths()
     {

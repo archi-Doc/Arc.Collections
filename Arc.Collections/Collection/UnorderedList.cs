@@ -91,11 +91,7 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
         else
         {
             this.items = Array.Empty<T>();
-            using var enumerator = collection.GetEnumerator();
-            while (enumerator.MoveNext())
-            {
-                this.Add(enumerator.Current);
-            }
+            this.AddEach(collection);
         }
     }
 
@@ -173,10 +169,7 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
         }
         else
         {
-            foreach (var item in collection)
-            {
-                this.Add(item);
-            }
+            this.AddEach(collection);
         }
     }
 
@@ -409,7 +402,11 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
     /// </exception>
     public int Capacity
     {
-        get => this.items.Length;
+        get
+        {
+            return this.items.Length;
+        }
+
         set
         {
             if ((uint)value > (uint)Array.MaxLength || value < this.size)
@@ -618,6 +615,26 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
     }
 
     #endregion
+
+    /// <summary>
+    /// Adds the elements of a collection that does not support bulk copying.
+    /// </summary>
+    private void AddEach(IEnumerable<T> collection)
+    {
+        if (collection is IReadOnlyCollection<T> c)
+        {// The count is only used to avoid repeated growth.
+            var count = c.Count;
+            if (this.items.Length - this.size < count)
+            {
+                this.Grow(this.size + count);
+            }
+        }
+
+        foreach (var item in collection)
+        {
+            this.Add(item);
+        }
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void AddWithResize(T value)

@@ -30,6 +30,7 @@ public class BytePool
     private const int DefaultPoolLimit = 256;
     private const int StandardArrayLength = 1024 * 32; // 32 KB (TinyhandSerializer.InitialBufferSize, ByteSequence.DefaultVaultSize)
     private const int StandardPoolLimit = 1024;
+    private const int UninitializedArrayLength = 1024 * 16; // From this length on, skipping the clearing outweighs the slower allocation path of the GC API.
 
     /// <summary>
     /// The shared default pool: buckets up to 16 MiB, where smaller buckets retain more arrays
@@ -84,7 +85,7 @@ public class BytePool
         internal RentedArray(Bucket bucket)
         {
             this.bucket = bucket;
-            this.byteArray = new byte[bucket.ArrayLength];
+            this.byteArray = AllocateArray(bucket.ArrayLength);
             this.ResetCount();
         }
 
@@ -796,6 +797,12 @@ public class BytePool
     }
 
     /// <summary>
+    /// Allocates an array for the pool. Rented arrays are not cleared, so large ones skip the initial clearing too.
+    /// </summary>
+    private static byte[] AllocateArray(int length)
+        => length < UninitializedArrayLength ? new byte[length] : GC.AllocateUninitializedArray<byte>(length);
+
+    /// <summary>
     /// Gets the index of the largest bucket; buckets above the rounded-up maximum array length stay null.
     /// </summary>
     private static int GetFirstBucketIndex(int maxArrayLength)
@@ -840,8 +847,8 @@ public class BytePool
     /// Rents an array of at least the requested length, allocating one if necessary.
     /// </summary>
     /// <param name="minimumLength">The minimum length of the byte array.</param>
-    /// <returns>A <see cref="RentedArray"/> with one owned reference. A pooled array has the bucket's
-    /// power-of-two length and is not cleared. When no bucket serves the requested length (including 0),
+    /// <returns>A <see cref="RentedArray"/> with one owned reference. The array is not cleared.
+    /// A pooled array has the bucket's power-of-two length. When no bucket serves the requested length (including 0),
     /// an unpooled array of exactly that length is used. Zero-length rentals share <see cref="Array.Empty{T}"/>
     /// but have independent ownership handles.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="minimumLength"/> is negative.</exception>
@@ -853,7 +860,7 @@ public class BytePool
         var bucket = this.buckets[BitOperations.LeadingZeroCount((uint)minimumLength - 1)];
         if (bucket == null)
         {// Since the bucket is empty, allocate and return the byte array using the conventional method.
-            return new RentedArray(minimumLength == 0 ? Array.Empty<byte>() : new byte[minimumLength]);
+            return new RentedArray(minimumLength == 0 ? Array.Empty<byte>() : AllocateArray(minimumLength));
         }
 
         if (!bucket.Queue.TryDequeue(out var array))

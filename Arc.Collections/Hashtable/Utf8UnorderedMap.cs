@@ -108,7 +108,10 @@ public class Utf8UnorderedMap<TValue> : IEnumerable<KeyValuePair<byte[], TValue>
             throw new KeyNotFoundException();
         }
 
-        set => this.TryInsert(key, value, true);
+        set
+        {
+            this.TryInsert(key, value, true);
+        }
     }
 
     /// <summary>
@@ -351,8 +354,7 @@ public class Utf8UnorderedMap<TValue> : IEnumerable<KeyValuePair<byte[], TValue>
     [MemberNotNull(nameof(_buckets), nameof(_nodes))]
     private void Initialize(uint minimumCapacity)
     {
-        var capacity = CollectionHelper.CalculatePowerOfTwoCapacity(minimumCapacity);
-        var size = checked((int)capacity);
+        var size = (int)CollectionHelper.CalculatePowerOfTwoCapacity(minimumCapacity);
 
         this._buckets = new int[size];
         this._nodes = new Node[size];

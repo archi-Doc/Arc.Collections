@@ -81,6 +81,10 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     // Null when the default comparer is used.
     private readonly IEqualityComparer<TKey>? comparer;
 
+    // EqualityComparer<TKey>.Default for reference-type keys, which shared generic code would otherwise look up on every call.
+    // Null for value-type keys: the JIT devirtualizes and inlines the static property instead (see EqualsDefault).
+    private readonly EqualityComparer<TKey>? defaultComparer = typeof(TKey).IsValueType ? null : EqualityComparer<TKey>.Default;
+
     private int version;
     private int hashMask;
     private int[] buckets = default!;
@@ -160,10 +164,7 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
         this.Initialize(capacity);
         this.AllowDuplicates = allowDuplicates;
 
-        var defaultComparer = EqualityComparer<TKey>.Default;
-        this.comparer = comparer is null || ReferenceEquals(comparer, defaultComparer)
-            ? null
-            : comparer;
+        this.comparer = ReferenceEquals(comparer, EqualityComparer<TKey>.Default) ? null : comparer;
     }
 
     /// <summary>
@@ -224,7 +225,10 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
             return CollectionHelper.ThrowKeyNotFound<TValue>();
         }
 
-        set => this.SetValue(key, value);
+        set
+        {
+            this.SetValue(key, value);
+        }
     }
 
     /// <summary>
@@ -349,7 +353,7 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
                 ref var node = ref nodes[i];
 
                 if (node.hashCode == hashCode &&
-                    EqualityComparer<TKey>.Default.Equals(node.key, key))
+                    this.EqualsDefault(node.key, key))
                 {
                     value = node.value;
                     return true;
@@ -408,7 +412,7 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
                 ref var node = ref nodes[i];
 
                 if (node.hashCode == hashCode &&
-                    EqualityComparer<TKey>.Default.Equals(node.key, key))
+                    this.EqualsDefault(node.key, key))
                 {
                     return i;
                 }
@@ -481,7 +485,7 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
                 ref var node = ref nodes[i];
 
                 if (node.hashCode == hashCode &&
-                    EqualityComparer<TKey>.Default.Equals(node.key, key) &&
+                    this.EqualsDefault(node.key, key) &&
                     valueComparer.Equals(node.value, value))
                 {
                     return i;
@@ -1284,7 +1288,7 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
                         var next = node.next;
 
                         if (node.hashCode == this.hashCode &&
-                            EqualityComparer<TKey>.Default.Equals(node.key, this.key))
+                            this.map.EqualsDefault(node.key, this.key))
                         {
                             this.currentIndex = i;
                             this.nextIndex = next;
@@ -1501,7 +1505,7 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
                 ref var node = ref nodes[i];
 
                 if (node.hashCode == hashCode &&
-                    EqualityComparer<TKey>.Default.Equals(node.key, key))
+                    this.EqualsDefault(node.key, key))
                 {
                     node.value = value;
                     this.version++;
@@ -1565,7 +1569,7 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
                     ref var node = ref nodes[i];
 
                     if (node.hashCode == hashCode &&
-                        EqualityComparer<TKey>.Default.Equals(node.key, key))
+                        this.EqualsDefault(node.key, key))
                     {
                         return (i, false);
                     }
@@ -1794,9 +1798,18 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
         var comparer = this.comparer;
 
         return comparer is null
-            ? EqualityComparer<TKey>.Default.Equals(x, y)
+            ? this.EqualsDefault(x, y)
             : comparer.Equals(x, y);
     }
+
+    /// <summary>
+    /// Compares keys with <see cref="EqualityComparer{T}.Default"/>, avoiding its lookup in shared generic code.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool EqualsDefault(TKey? x, TKey? y)
+        => typeof(TKey).IsValueType
+            ? EqualityComparer<TKey>.Default.Equals(x, y)
+            : this.defaultComparer!.Equals(x, y);
 
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]

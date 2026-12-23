@@ -111,7 +111,7 @@ public ref struct PooledStringBuilder
     /// (the current culture for built-in numeric and date and time types).
     /// </param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void Append<T>(T value, ReadOnlySpan<char> format, IFormatProvider? formatProvider)
+    public void Append<T>(T value, scoped ReadOnlySpan<char> format, IFormatProvider? formatProvider)
         where T : ISpanFormattable
     {
         var array = this.currentArray;
@@ -136,7 +136,7 @@ public ref struct PooledStringBuilder
     /// </summary>
     /// <param name="value">The characters to append.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void Append(ReadOnlySpan<char> value)
+    public void Append(scoped ReadOnlySpan<char> value)
     {
         if (value.IsEmpty)
         {
@@ -184,7 +184,7 @@ public ref struct PooledStringBuilder
     /// </summary>
     /// <param name="value">The characters to append.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void AppendLine(ReadOnlySpan<char> value)
+    public void AppendLine(scoped ReadOnlySpan<char> value)
     {
         this.Append(value);
         this.Append(BaseHelper.LfChar);
@@ -217,7 +217,7 @@ public ref struct PooledStringBuilder
     /// (the current culture for built-in numeric and date and time types).
     /// </param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void AppendLine<T>(T value, ReadOnlySpan<char> format, IFormatProvider? formatProvider)
+    public void AppendLine<T>(T value, scoped ReadOnlySpan<char> format, IFormatProvider? formatProvider)
         where T : ISpanFormattable
     {
         this.Append(value, format, formatProvider);
@@ -474,47 +474,40 @@ public ref struct PooledStringBuilder
         return currentCapacity << 1;
     }
 
+    /// <summary>
+    /// Appends a range across chunks. The state is updated after each chunk,
+    /// so the builder stays consistent even if renting the next chunk throws.
+    /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void AppendSlow(ReadOnlySpan<char> value, char[]? array, int index)
+    private void AppendSlow(scoped ReadOnlySpan<char> value, char[]? array, int index)
     {
-        var totalLength = this.length;
         while (!value.IsEmpty)
         {
+            if (array is not null && index >= array.Length)
+            {
+                this.AddSegment(array, index);
+                array = null;
+            }
+
             if (array is null)
             {
                 array = this.RentChunk(value.Length);
-                index = 0;
-            }
-            else if ((uint)index >= (uint)array.Length)
-            {
-                this.AddSegment(array, index);
-
-                array = this.RentChunk(value.Length);
+                this.currentArray = array;
                 index = 0;
             }
 
-            var availableLength = array.Length - index;
-            var copyLength = value.Length;
-
-            if (copyLength > availableLength)
-            {
-                copyLength = availableLength;
-            }
-
-            value.Slice(0, copyLength).CopyTo(array.AsSpan(index, copyLength));
+            var copyLength = Math.Min(array.Length - index, value.Length);
+            value.Slice(0, copyLength).CopyTo(array.AsSpan(index));
+            value = value.Slice(copyLength);
 
             index += copyLength;
-            totalLength += copyLength;
-            value = value.Slice(copyLength);
+            this.currentIndex = index;
+            this.length += copyLength;
         }
-
-        this.currentArray = array;
-        this.currentIndex = index;
-        this.length = totalLength;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void AppendFormattedSlow<T>(T value, ReadOnlySpan<char> format, IFormatProvider? formatProvider, char[]? array, int index)
+    private void AppendFormattedSlow<T>(T value, scoped ReadOnlySpan<char> format, IFormatProvider? formatProvider, char[]? array, int index)
         where T : ISpanFormattable
     {
         var minimumCapacity = DefaultInitialCapacity;
@@ -527,11 +520,9 @@ public ref struct PooledStringBuilder
             else
             {// The value has just failed to fit in this whole chunk, so start with a larger one.
                 minimumCapacity = GetNextChunkCapacity(array.Length);
+                this.currentArray = null;
                 CharPool.Return(array);
             }
-
-            this.currentArray = null;
-            this.currentIndex = 0;
         }
 
         while (true)
@@ -601,6 +592,10 @@ public ref struct PooledStringBuilder
         return array;
     }
 
+    /// <summary>
+    /// Adds the full or partially filled current chunk to the end of the segment list. The segment takes over the array,
+    /// so the array is returned to the pool only once even if renting the next chunk throws.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void AddSegment(char[] array, int writtenLength)
     {
@@ -623,6 +618,8 @@ public ref struct PooledStringBuilder
         }
 
         this.lastSegment = segment;
+        this.currentArray = null;
+        this.currentIndex = 0;
     }
 
     private void ReturnSegments()

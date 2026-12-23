@@ -5,6 +5,8 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
 
+#pragma warning disable SA1202 // Elements should be ordered by access
+
 namespace Arc.Collections;
 
 /// <summary>

@@ -279,6 +279,71 @@ public class CollectionReviewCoverageTest
         Assert.Equal(0, cleared);
     }
 
+    [Fact]
+    public void MapsCompareKeysByValueWithTheDefaultComparer()
+    {
+        CheckKeys(static x => x.ToString());
+        CheckKeys(static x => new CollisionClassKey(x)); // Every key shares one bucket and one hash code.
+        CheckKeys(static x => new CollisionKey(x));
+        CheckKeys(static x => x % 2 == 0 ? (object)x : new CollisionClassKey(x)); // Mixed runtime types.
+
+        static void CheckKeys<TKey>(Func<int, TKey> createKey)
+            where TKey : notnull
+        {
+            const int Count = 40;
+            var map = new UnorderedMap<TKey, int>();
+            var duplicates = new UnorderedMap<TKey, int>(allowDuplicates: true);
+            var slim = new UnorderedMapSlim<TKey, int>();
+            Assert.Same(EqualityComparer<TKey>.Default, map.Comparer);
+
+            // Each call creates a new key instance, so only value equality finds the entry.
+            for (var i = 0; i < Count; i++)
+            {
+                Assert.True(map.Add(createKey(i), i).NewlyAdded);
+                Assert.False(map.Add(createKey(i), i).NewlyAdded);
+                Assert.True(slim.TryAdd(createKey(i), i));
+                Assert.False(slim.TryAdd(createKey(i), i));
+                duplicates.Add(createKey(i), i);
+                duplicates.Add(createKey(i), -i);
+            }
+
+            for (var i = 0; i < Count; i++)
+            {
+                Assert.True(map.TryGetValue(createKey(i), out var value));
+                Assert.Equal(i, value);
+                Assert.True(slim.TryGetValue(createKey(i), out value));
+                Assert.Equal(i, value);
+                Assert.Equal(new[] { i, -i }.Order(), duplicates.EnumerateValues(createKey(i)).Order());
+                Assert.True(duplicates.FindNode(createKey(i), -i) >= 0);
+
+                map[createKey(i)] = i + 100;
+                slim[createKey(i)] = i + 100;
+            }
+
+            Assert.False(map.ContainsKey(createKey(Count)));
+            Assert.False(slim.ContainsKey(createKey(Count)));
+            Assert.Equal(-1, duplicates.FindFirstNode(createKey(Count)));
+
+            for (var i = 0; i < Count; i += 2)
+            {
+                Assert.True(map.Remove(createKey(i)));
+                Assert.False(map.Remove(createKey(i)));
+                Assert.True(slim.Remove(createKey(i), out var removed));
+                Assert.Equal(i + 100, removed);
+                Assert.False(slim.Remove(createKey(i)));
+            }
+
+            var expected = Enumerable.Range(0, Count).Where(static x => x % 2 != 0).Select(static x => x + 100);
+            Assert.Equal(expected, map.Values.Order());
+            Assert.Equal(expected, slim.Select(static x => x.Value).Order());
+        }
+    }
+
+    private sealed record CollisionClassKey(int Value)
+    {
+        public override int GetHashCode() => 0;
+    }
+
     private sealed record ObjectKey(int Value) : IComparable<object>
     {
         public int CompareTo(object? other) => this.Value.CompareTo(((ObjectKey)other!).Value);

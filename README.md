@@ -238,7 +238,7 @@ Console.WriteLine(ids.TryGetValue("alice"u8, out var id) ? id : -1); // 2
 ### BytePool
 
 - `Rent(length)` returns a `RentedArray` with one owned reference. `RentedMemory` and `RentedReadOnlyMemory` are views of a range.
-- A pooled array has its bucket's power-of-two length and is **not cleared**. A request of 0 or above the largest bucket gets an unpooled array.
+- Rented arrays are **not cleared**. A pooled array has its bucket's power-of-two length; a request of 0 or above the largest bucket gets an unpooled array of exactly that length.
 - `Rent(0)` uses shared empty storage but returns a separate ownership handle that must be returned once.
 - `BytePool.Default` pools arrays up to 16 MiB and retains up to about 200 MiB in total. `CreateExponential` and `CreateFlat` set other limits.
 - Copying a handle and creating views (`AsMemory`, `AsReadOnlyMemory`, `ReadOnly`, `Slice`) do **not** add an owner.
@@ -267,6 +267,7 @@ shared.Return(); // The final return: all handles and views are now invalid.
 - `SpanOwner<T>`, `SequenceBuilder<T>`, and `PooledStringBuilder` are `ref struct` types that own pooled arrays.
   Do not copy them while they own resources, dispose them once, and do not use their spans or sequences afterward.
 - `SpanOwner<T>` does not clear a rented array before use. `BaseHelper.StackallocThreshold` (1024) is the suggested size limit for a `stackalloc` scratch span.
+- `SequenceBuilder<T>` and `PooledStringBuilder` copy the spans passed to them, so a span can be stack-allocated (`stackalloc`).
 - `SequenceBuilder<T>.AddRange` copies a span into pooled chunks without requiring one contiguous array.
   `ToReadOnlySequence()` finalizes the builder; later `Add` and `AddRange` calls throw `InvalidOperationException`.
   Consume the returned sequence before disposing the builder. Reference-containing arrays are cleared on return by default;

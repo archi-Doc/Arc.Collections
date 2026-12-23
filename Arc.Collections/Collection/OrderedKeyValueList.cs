@@ -217,7 +217,11 @@ public class OrderedKeyValueList<TKey, TValue> :
     /// <exception cref="ArgumentOutOfRangeException">The value is less than <see cref="Count"/>.</exception>
     public int Capacity
     {
-        get => this.keys.Length;
+        get
+        {
+            return this.keys.Length;
+        }
+
         set
         {
             if (value == this.keys.Length)
@@ -560,7 +564,10 @@ public class OrderedKeyValueList<TKey, TValue> :
             throw new KeyNotFoundException();
         }
 
-        set => this.Add(key, value);
+        set
+        {
+            this.Add(key, value);
+        }
     }
 
     object? IDictionary.this[object key]
@@ -579,7 +586,10 @@ public class OrderedKeyValueList<TKey, TValue> :
             return null;
         }
 
-        set => ((IDictionary)this).Add(key, value);
+        set
+        {
+            ((IDictionary)this).Add(key, value);
+        }
     }
 
     /// <summary>
@@ -1527,7 +1537,7 @@ public class OrderedKeyValueList<TKey, TValue> :
         public void CopyTo(TKey[] array, int arrayIndex)
             => Array.Copy(this.list.keys, 0, array, arrayIndex, this.list.size);
 
-        void ICollection.CopyTo(Array array, int arrayIndex)
+        void ICollection.CopyTo(Array array, int index)
         {
             ArgumentNullException.ThrowIfNull(array);
             if (array.Rank != 1)
@@ -1537,7 +1547,7 @@ public class OrderedKeyValueList<TKey, TValue> :
 
             try
             {
-                Array.Copy(this.list.keys, 0, array, arrayIndex, this.list.size);
+                Array.Copy(this.list.keys, 0, array, index, this.list.size);
             }
             catch (Exception e) when (e is ArrayTypeMismatchException or InvalidCastException)
             {// Array.Copy throws InvalidCastException when an element cannot be cast down to the destination type.
