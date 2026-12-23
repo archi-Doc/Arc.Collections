@@ -124,7 +124,8 @@ public class ArcHelperQualityTest
             "\r" + long1, long1 + "\n", "\n" + long1, long1 + "\r\n" + long1 + "\n" + long1,
             "\r\n" + long1 + "\n" + long1, long1 + "\r" + long1 + "\r\r\n\n" + long1,
             new string('a', 30) + "\r\n", new string('a', 29) + "\r\n\r", // Removal count exactly at and just above length / 16.
-            "\n" + new string('a', 62) + "\n", "\n" + new string('a', 30) + "\r\n" + new string('a', 30) + "\n", // Line feed count exactly at and just above length / 32.
+            "\n" + new string('a', 126) + "\n", "\n" + new string('a', 125) + "\n", // Line feed count exactly at and just above length / 64.
+            "\n" + new string('a', 62) + "\n", "\n" + new string('a', 30) + "\r\n" + new string('a', 30) + "\n",
         };
 
         var random = new Random(42);
@@ -161,22 +162,35 @@ public class ArcHelperQualityTest
                 Assert.Equal(expected, new string(BaseHelper.RemoveAllOccurrences(input.ToCharArray(), value)));
             }
 
-            var crLf = new StringBuilder();
-            for (var i = 0; i < input.Length; i++)
-            {
-                if (input[i] == '\n' && (i == 0 || input[i - 1] != '\r'))
-                {
-                    crLf.Append('\r');
-                }
-
-                crLf.Append(input[i]);
-            }
-
             var converted = BaseHelper.ConvertLfToCrLf(input);
-            Assert.Equal(crLf.ToString(), converted);
+            Assert.Equal(ReferenceLfToCrLf(input), converted);
             if (converted.Length == input.Length)
             {
                 Assert.Same(input, converted);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("a")]
+    [InlineData("\r")]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    [InlineData("ab\n")]
+    [InlineData("abcdefghijklmnop\r\n")]
+    public void LineFeedConversionHandlesEveryPosition(string background)
+    {
+        // Places a line feed at every position of every length, so that it falls on each edge of the vector blocks.
+        for (var length = 1; length <= 80; length++)
+        {
+            var chars = Enumerable.Range(0, length).Select(i => background[i % background.Length]).ToArray();
+            for (var position = 0; position < length; position++)
+            {
+                var original = chars[position];
+                chars[position] = '\n';
+                var input = new string(chars);
+                Assert.Equal(ReferenceLfToCrLf(input), BaseHelper.ConvertLfToCrLf(input));
+                chars[position] = original;
             }
         }
     }
@@ -186,6 +200,37 @@ public class ArcHelperQualityTest
     {
         Assert.Equal(new[] { "a\r", "b\r" }, BaseHelper.SplitLines("a\r\r\nb\r", includeEmptyLines: true));
         Assert.Equal(new[] { "\r", "b" }, BaseHelper.SplitLines("\r\r\n\r\nb"));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(BaseHelper.StackallocThreshold / 8)] // The positions of this many lines fit on the stack.
+    [InlineData((BaseHelper.StackallocThreshold / 8) + 1)]
+    [InlineData(BaseHelper.StackallocThreshold / 4)]
+    [InlineData((BaseHelper.StackallocThreshold / 4) + 1)]
+    [InlineData(5000)]
+    public void LineSplittingMatchesReferenceForManyLines(int count)
+    {
+        string[] lineBreaks = ["\n", "\r\n", "\n\n", "\r\n\r\n", "\r\r\n"];
+        var random = new Random(count);
+        foreach (var maxLength in new[] { 1, 10, 200 })
+        {
+            var text = new StringBuilder();
+            for (var i = 0; i < count; i++)
+            {
+                text.Append((char)('a' + (i % 26)), random.Next(1, maxLength + 1));
+                text.Append(lineBreaks[random.Next(lineBreaks.Length)]);
+            }
+
+            var lines = text.ToString();
+            Assert.Equal(count, BaseHelper.SplitLines(lines).Length);
+            foreach (var source in new[] { lines, "\r\n\n" + lines, lines + "last", lines + "\r" })
+            {
+                var expected = ReferenceSplitLines(source);
+                Assert.Equal(expected, BaseHelper.SplitLines(source, includeEmptyLines: true));
+                Assert.Equal(expected.Where(x => x.Length > 0), BaseHelper.SplitLines(source));
+            }
+        }
     }
 
     [Fact]
@@ -291,6 +336,36 @@ public class ArcHelperQualityTest
         Assert.True(large.TryWriteBytes(largeBytes));
         Assert.True(large.AsSpan().SequenceEqual(largeBytes));
         Assert.Equal(large, new Struct256(large.AsSpan()));
+    }
+
+    private static string ReferenceLfToCrLf(string text)
+    {
+        var result = new StringBuilder();
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '\n' && (i == 0 || text[i - 1] != '\r'))
+            {
+                result.Append('\r');
+            }
+
+            result.Append(text[i]);
+        }
+
+        return result.ToString();
+    }
+
+    private static string[] ReferenceSplitLines(string text)
+    {
+        var lines = text.Split('\n');
+        for (var i = 0; i < lines.Length - 1; i++)
+        {// The last line has no line feed, so its carriage return stays.
+            if (lines[i].EndsWith('\r'))
+            {
+                lines[i] = lines[i][..^1];
+            }
+        }
+
+        return lines;
     }
 
     private static int CountSequentially(string text, string value)

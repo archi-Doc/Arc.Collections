@@ -135,7 +135,7 @@ public class Utf16Hashtable<TValue>
     public bool TryAdd(string key, TValue value)
     {
         ArgumentNullException.ThrowIfNull(key);
-        return this.AddInternal(key, value, false);
+        return this.AddInternal(key, key, value, false);
     }
 
     /// <summary>
@@ -147,7 +147,7 @@ public class Utf16Hashtable<TValue>
     /// otherwise, <see langword="false"/> if the key already exists.</returns>
     /// <exception cref="InvalidOperationException">The key is absent and the hashtable already holds the maximum number of items.</exception>
     public bool TryAdd(ReadOnlySpan<char> key, TValue value)
-        => this.AddInternal(key, value, false);
+        => this.AddInternal(key, null, value, false);
 
     /// <summary>
     /// Adds a key-value pair, or replaces the value if the key already exists.
@@ -158,7 +158,7 @@ public class Utf16Hashtable<TValue>
     public void AddOrUpdate(string key, TValue value)
     {
         ArgumentNullException.ThrowIfNull(key);
-        this.AddInternal(key, value, true);
+        this.AddInternal(key, key, value, true);
     }
 
     /// <summary>
@@ -168,7 +168,7 @@ public class Utf16Hashtable<TValue>
     /// <param name="value">The value.</param>
     /// <exception cref="InvalidOperationException">The key is absent and the hashtable already holds the maximum number of items.</exception>
     public void AddOrUpdate(ReadOnlySpan<char> key, TValue value)
-        => this.AddInternal(key, value, true);
+        => this.AddInternal(key, null, value, true);
 
     /// <summary>
     /// Gets the value associated with the specified key, or adds a value created by <paramref name="valueFactory"/> if the key is absent.
@@ -195,7 +195,7 @@ public class Utf16Hashtable<TValue>
             return value;
         }
 
-        return this.GetOrAddSlow(key, hash, valueFactory);
+        return this.GetOrAddSlow(key, key, hash, valueFactory);
     }
 
     /// <summary>
@@ -222,7 +222,7 @@ public class Utf16Hashtable<TValue>
             return value;
         }
 
-        return this.GetOrAddSlow(key, hash, valueFactory);
+        return this.GetOrAddSlow(key, null, hash, valueFactory);
     }
 
     /// <summary>
@@ -358,53 +358,7 @@ public class Utf16Hashtable<TValue>
         }
     }
 
-    private bool AddInternal(string key, TValue value, bool updateValue)
-    {
-        var hash = GetHashCode(key.AsSpan());
-        using (this.lockObject.EnterScope())
-        {
-            var table = this.table;
-            var bucketIndex = hash & (table.Length - 1);
-            var head = table[bucketIndex];
-
-            for (var item = head; item is not null; item = item.Next)
-            {
-                if (item.Hash != hash || key != item.Key)
-                {
-                    continue;
-                }
-
-                if (!updateValue)
-                {
-                    return false;
-                }
-
-                var newHead = ReplaceValue(head!, item, value);
-
-                Volatile.Write(ref table[bucketIndex], newHead);
-
-                return false;
-            }
-
-            if (this.count > (table.Length >> 1))
-            {
-                this.RebuildTable();
-
-                table = this.table;
-                bucketIndex = hash & (table.Length - 1);
-                head = table[bucketIndex];
-            }
-
-            var newItem = new Item(key, value, hash, head);
-
-            Volatile.Write(ref table[bucketIndex], newItem);
-            Volatile.Write(ref this.count, this.count + 1);
-
-            return true;
-        }
-    }
-
-    private bool AddInternal(ReadOnlySpan<char> key, TValue value, bool updateValue)
+    private bool AddInternal(ReadOnlySpan<char> key, string? stringKey, TValue value, bool updateValue)
     {
         var hash = GetHashCode(key);
         using (this.lockObject.EnterScope())
@@ -442,7 +396,7 @@ public class Utf16Hashtable<TValue>
             }
 
             // Materialize the string only when actually inserting.
-            var stringKey = key.ToString();
+            stringKey ??= key.ToString();
             var newItem = new Item(stringKey, value, hash, head);
 
             Volatile.Write(ref table[bucketIndex], newItem);
@@ -502,48 +456,7 @@ public class Utf16Hashtable<TValue>
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private TValue GetOrAddSlow(string key, int hash, Func<string, TValue> valueFactory)
-    {
-        using (this.lockObject.EnterScope())
-        {
-            var table = this.table;
-            var bucketIndex = hash & (table.Length - 1);
-
-            var head = table[bucketIndex];
-            for (var item = head; item is not null; item = item.Next)
-            {
-                if (item.Hash == hash && key == item.Key)
-                {
-                    return item.Value;
-                }
-            }
-
-            var value = valueFactory(key);
-
-            if (!ReferenceEquals(table, this.table) || !ReferenceEquals(head, table[bucketIndex]))
-            {// The lock is reentrant, so a factory calling back into this hashtable is not blocked.
-                HashtableHelper.ThrowFactoryModifiedTable();
-            }
-
-            if (this.count > (table.Length >> 1))
-            {
-                this.RebuildTable();
-
-                table = this.table;
-                bucketIndex = hash & (table.Length - 1);
-            }
-
-            var newItem = new Item(key, value, hash, table[bucketIndex]);
-
-            Volatile.Write(ref table[bucketIndex], newItem);
-            Volatile.Write(ref this.count, this.count + 1);
-
-            return value;
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private TValue GetOrAddSlow(ReadOnlySpan<char> key, int hash, Func<string, TValue> valueFactory)
+    private TValue GetOrAddSlow(ReadOnlySpan<char> key, string? stringKey, int hash, Func<string, TValue> valueFactory)
     {
         using (this.lockObject.EnterScope())
         {
@@ -559,7 +472,7 @@ public class Utf16Hashtable<TValue>
                 }
             }
 
-            var stringKey = key.ToString();
+            stringKey ??= key.ToString();
             var value = valueFactory(stringKey);
 
             if (!ReferenceEquals(table, this.table) || !ReferenceEquals(head, table[bucketIndex]))

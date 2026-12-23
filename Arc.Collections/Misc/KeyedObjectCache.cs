@@ -211,9 +211,7 @@ public sealed class KeyedObjectCache<TKey, TObject> : IDisposable
 
             if (this.newest >= 0)
             {
-                var last = this.GetEntry(this.newest);
-                last.Next = index;
-                this.map.UnsafeChangeValue(this.newest, last);
+                this.GetEntry(this.newest).Next = index;
             }
             else
             {
@@ -252,9 +250,12 @@ public sealed class KeyedObjectCache<TKey, TObject> : IDisposable
         }
     }
 
+    /// <summary>
+    /// Gets a reference to an entry in the map. It must not be used after the map adds or removes a node.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Entry GetEntry(int index)
-        => this.map.UnsafeGetNodes().Nodes[index].Value;
+    private ref Entry GetEntry(int index)
+        => ref this.map.UnsafeGetNodes().Nodes[index].value;
 
     /// <summary>
     /// Unlinks and removes an entry before its object is handed out or disposed,
@@ -265,9 +266,7 @@ public sealed class KeyedObjectCache<TKey, TObject> : IDisposable
         var entry = this.GetEntry(index);
         if (entry.Previous >= 0)
         {
-            var previous = this.GetEntry(entry.Previous);
-            previous.Next = entry.Next;
-            this.map.UnsafeChangeValue(entry.Previous, previous);
+            this.GetEntry(entry.Previous).Next = entry.Next;
         }
         else
         {
@@ -276,9 +275,7 @@ public sealed class KeyedObjectCache<TKey, TObject> : IDisposable
 
         if (entry.Next >= 0)
         {
-            var next = this.GetEntry(entry.Next);
-            next.Previous = entry.Previous;
-            this.map.UnsafeChangeValue(entry.Next, next);
+            this.GetEntry(entry.Next).Previous = entry.Previous;
         }
         else
         {

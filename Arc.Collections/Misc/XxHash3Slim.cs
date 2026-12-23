@@ -346,8 +346,6 @@ public static unsafe class XxHash3Slim
             }
 
             ulong* accumulators = stackalloc ulong[AccumulatorCount];
-            InitializeAccumulators(accumulators);
-
             HashInternalLoop(accumulators, source, length, secret);
 
             return MergeAccumulators(accumulators, secret + 11, length * Prime64_1);
@@ -455,159 +453,11 @@ public static unsafe class XxHash3Slim
         }
     }
 
-    /// <summary>Optimized version of looping over <see cref="Accumulate512"/>.</summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    [Leash.Exempt("Keep SIMD accumulators in local variables across stripe and block loops, alongside the scalar fallback, to preserve register reuse and avoid additional calls in the hashing hot path.")]
-    private static void Accumulate(ulong* accumulators, byte* source, byte* secret, int stripesToProcess, bool scramble = false, int blockCount = 1)
-    {
-        byte* secretForAccumulate = secret;
-        byte* secretForScramble = secret + (SecretLengthBytes - StripeLengthBytes);
-
-        if (Vector256.IsHardwareAccelerated && BitConverter.IsLittleEndian)
-        {
-            Vector256<ulong> acc1 = Vector256.Load(accumulators);
-            Vector256<ulong> acc2 = Vector256.Load(accumulators + Vector256<ulong>.Count);
-
-            for (int j = 0; j < blockCount; j++)
-            {
-                secret = secretForAccumulate;
-                for (int i = 0; i < stripesToProcess; i++)
-                {
-                    Vector256<uint> secretVal = Vector256.Load((uint*)secret);
-                    acc1 = Accumulate256(acc1, source, secretVal);
-                    source += Vector256<byte>.Count;
-
-                    secretVal = Vector256.Load((uint*)secret + Vector256<uint>.Count);
-                    acc2 = Accumulate256(acc2, source, secretVal);
-                    source += Vector256<byte>.Count;
-
-                    secret += SecretConsumeRateBytes;
-                }
-
-                if (scramble)
-                {
-                    acc1 = ScrambleAccumulator256(acc1, Vector256.Load((ulong*)secretForScramble));
-                    acc2 = ScrambleAccumulator256(acc2, Vector256.Load((ulong*)secretForScramble + Vector256<ulong>.Count));
-                }
-            }
-
-            Vector256.Store(acc1, accumulators);
-            Vector256.Store(acc2, accumulators + Vector256<ulong>.Count);
-        }
-        else if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
-        {
-            Vector128<ulong> acc1 = Vector128.Load(accumulators);
-            Vector128<ulong> acc2 = Vector128.Load(accumulators + Vector128<ulong>.Count);
-            Vector128<ulong> acc3 = Vector128.Load(accumulators + (Vector128<ulong>.Count * 2));
-            Vector128<ulong> acc4 = Vector128.Load(accumulators + (Vector128<ulong>.Count * 3));
-
-            for (int j = 0; j < blockCount; j++)
-            {
-                secret = secretForAccumulate;
-                for (int i = 0; i < stripesToProcess; i++)
-                {
-                    Vector128<uint> secretVal = Vector128.Load((uint*)secret);
-                    acc1 = Accumulate128(acc1, source, secretVal);
-                    source += Vector128<byte>.Count;
-
-                    secretVal = Vector128.Load((uint*)secret + Vector128<uint>.Count);
-                    acc2 = Accumulate128(acc2, source, secretVal);
-                    source += Vector128<byte>.Count;
-
-                    secretVal = Vector128.Load((uint*)secret + (Vector128<uint>.Count * 2));
-                    acc3 = Accumulate128(acc3, source, secretVal);
-                    source += Vector128<byte>.Count;
-
-                    secretVal = Vector128.Load((uint*)secret + (Vector128<uint>.Count * 3));
-                    acc4 = Accumulate128(acc4, source, secretVal);
-                    source += Vector128<byte>.Count;
-
-                    secret += SecretConsumeRateBytes;
-                }
-
-                if (scramble)
-                {
-                    acc1 = ScrambleAccumulator128(acc1, Vector128.Load((ulong*)secretForScramble));
-                    acc2 = ScrambleAccumulator128(acc2, Vector128.Load((ulong*)secretForScramble + Vector128<ulong>.Count));
-                    acc3 = ScrambleAccumulator128(acc3, Vector128.Load((ulong*)secretForScramble + (Vector128<ulong>.Count * 2)));
-                    acc4 = ScrambleAccumulator128(acc4, Vector128.Load((ulong*)secretForScramble + (Vector128<ulong>.Count * 3)));
-                }
-            }
-
-            Vector128.Store(acc1, accumulators);
-            Vector128.Store(acc2, accumulators + Vector128<ulong>.Count);
-            Vector128.Store(acc3, accumulators + (Vector128<ulong>.Count * 2));
-            Vector128.Store(acc4, accumulators + (Vector128<ulong>.Count * 3));
-        }
-        else
-        {
-            for (int j = 0; j < blockCount; j++)
-            {
-                for (int i = 0; i < stripesToProcess; i++)
-                {
-                    Accumulate512Inlined(accumulators, source, secret + (i * SecretConsumeRateBytes));
-                    source += StripeLengthBytes;
-                }
-
-                if (scramble)
-                {
-                    ScrambleAccumulators(accumulators, secretForScramble);
-                }
-            }
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void Accumulate512(ulong* accumulators, byte* source, byte* secret)
-    {
-        Accumulate512Inlined(accumulators, source, secret);
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Accumulate512Inlined(ulong* accumulators, byte* source, byte* secret)
-    {
-        if (Vector256.IsHardwareAccelerated && BitConverter.IsLittleEndian)
-        {
-            for (int i = 0; i < AccumulatorCount / Vector256<ulong>.Count; i++)
-            {
-                Vector256<ulong> accVec = Accumulate256(Vector256.Load(accumulators), source, Vector256.Load((uint*)secret));
-                Vector256.Store(accVec, accumulators);
-
-                accumulators += Vector256<ulong>.Count;
-                secret += Vector256<byte>.Count;
-                source += Vector256<byte>.Count;
-            }
-        }
-        else if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
-        {
-            for (int i = 0; i < AccumulatorCount / Vector128<ulong>.Count; i++)
-            {
-                Vector128<ulong> accVec = Accumulate128(Vector128.Load(accumulators), source, Vector128.Load((uint*)secret));
-                Vector128.Store(accVec, accumulators);
-
-                accumulators += Vector128<ulong>.Count;
-                secret += Vector128<byte>.Count;
-                source += Vector128<byte>.Count;
-            }
-        }
-        else
-        {
-            for (int i = 0; i < AccumulatorCount; i++)
-            {
-                ulong sourceVal = ReadUInt64LE(source + (8 * i));
-                ulong sourceKey = sourceVal ^ ReadUInt64LE(secret + (i * 8));
-
-                accumulators[i ^ 1] += sourceVal; // swap adjacent lanes
-                accumulators[i] += Multiply32To64((uint)sourceKey, (uint)(sourceKey >> 32));
-            }
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector256<ulong> Accumulate256(Vector256<ulong> accVec, byte* source, Vector256<uint> secret)
+    private static Vector256<ulong> Accumulate256(Vector256<ulong> accVec, byte* source, byte* secret)
     {
         Vector256<uint> sourceVec = Vector256.Load((uint*)source);
-        Vector256<uint> sourceKey = sourceVec ^ secret;
+        Vector256<uint> sourceKey = sourceVec ^ Vector256.Load((uint*)secret);
 
         // TODO: Figure out how to unwind this shuffle and just use Vector256.Multiply
         Vector256<uint> sourceKeyLow = Vector256.Shuffle(sourceKey, Vector256.Create(1u, 0, 3, 0, 5, 0, 7, 0));
@@ -622,10 +472,10 @@ public static unsafe class XxHash3Slim
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector128<ulong> Accumulate128(Vector128<ulong> accVec, byte* source, Vector128<uint> secret)
+    private static Vector128<ulong> Accumulate128(Vector128<ulong> accVec, byte* source, byte* secret)
     {
         Vector128<uint> sourceVec = Vector128.Load((uint*)source);
-        Vector128<uint> sourceKey = sourceVec ^ secret;
+        Vector128<uint> sourceKey = sourceVec ^ Vector128.Load((uint*)secret);
 
         // TODO: Figure out how to unwind this shuffle and just use Vector128.Multiply
         Vector128<uint> sourceSwap = Vector128.Shuffle(sourceVec, Vector128.Create(2u, 3, 0, 1));
@@ -654,7 +504,6 @@ public static unsafe class XxHash3Slim
         }
     }
 
-    /// <summary>Scalar accumulator scrambling; the SIMD paths of <see cref="Accumulate"/> scramble their vectors inline.</summary>
     private static void ScrambleAccumulators(ulong* accumulators, byte* secret)
     {
         for (int i = 0; i < AccumulatorCount; i++)
@@ -669,19 +518,19 @@ public static unsafe class XxHash3Slim
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector256<ulong> ScrambleAccumulator256(Vector256<ulong> accVec, Vector256<ulong> secret)
+    private static Vector256<ulong> ScrambleAccumulator256(Vector256<ulong> accVec, byte* secret)
     {
         Vector256<ulong> xorShift = accVec ^ Vector256.ShiftRightLogical(accVec, 47);
-        Vector256<ulong> xorWithKey = xorShift ^ secret;
+        Vector256<ulong> xorWithKey = xorShift ^ Vector256.Load((ulong*)secret);
         accVec = xorWithKey * Vector256.Create((ulong)Prime32_1);
         return accVec;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector128<ulong> ScrambleAccumulator128(Vector128<ulong> accVec, Vector128<ulong> secret)
+    private static Vector128<ulong> ScrambleAccumulator128(Vector128<ulong> accVec, byte* secret)
     {
         Vector128<ulong> xorShift = accVec ^ Vector128.ShiftRightLogical(accVec, 47);
-        Vector128<ulong> xorWithKey = xorShift ^ secret;
+        Vector128<ulong> xorWithKey = xorShift ^ Vector128.Load((ulong*)secret);
         accVec = xorWithKey * Vector128.Create((ulong)Prime32_1);
         return accVec;
     }
@@ -697,45 +546,124 @@ public static unsafe class XxHash3Slim
         Unsafe.WriteUnaligned(data, value);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void InitializeAccumulators(ulong* accumulators)
+    /// <summary>
+    /// Accumulates every stripe, scrambling after each block. The last stripe ends at the end of the source and may overlap the one before it.
+    /// </summary>
+    private static void HashInternalLoop(ulong* accumulators, byte* source, uint length, byte* secret)
     {
-        if (Vector256.IsHardwareAccelerated)
+        byte* lastStripe = source + length - StripeLengthBytes;
+        if (Vector256.IsHardwareAccelerated && BitConverter.IsLittleEndian)
         {
-            Vector256.Store(Vector256.Create(Prime32_3, Prime64_1, Prime64_2, Prime64_3), accumulators);
-            Vector256.Store(Vector256.Create(Prime64_4, Prime32_2, Prime64_5, Prime32_1), accumulators + 4);
+            HashInternalLoop256(accumulators, source, lastStripe, secret);
         }
-        else if (Vector128.IsHardwareAccelerated)
+        else if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
         {
-            Vector128.Store(Vector128.Create(Prime32_3, Prime64_1), accumulators);
-            Vector128.Store(Vector128.Create(Prime64_2, Prime64_3), accumulators + 2);
-            Vector128.Store(Vector128.Create(Prime64_4, Prime32_2), accumulators + 4);
-            Vector128.Store(Vector128.Create(Prime64_5, Prime32_1), accumulators + 6);
+            HashInternalLoop128(accumulators, source, lastStripe, secret);
         }
         else
         {
-            accumulators[0] = Prime32_3;
-            accumulators[1] = Prime64_1;
-            accumulators[2] = Prime64_2;
-            accumulators[3] = Prime64_3;
-            accumulators[4] = Prime64_4;
-            accumulators[5] = Prime32_2;
-            accumulators[6] = Prime64_5;
-            accumulators[7] = Prime32_1;
+            HashInternalLoopScalar(accumulators, source, lastStripe, secret);
         }
     }
 
-    private static void HashInternalLoop(ulong* accumulators, byte* source, uint length, byte* secret)
+    private static void HashInternalLoop256(ulong* accumulators, byte* source, byte* lastStripe, byte* secret)
     {
-        const int StripesPerBlock = (SecretLengthBytes - StripeLengthBytes) / SecretConsumeRateBytes;
-        const int BlockLen = StripeLengthBytes * StripesPerBlock;
-        int blocksNum = (int)((length - 1) / BlockLen);
+        Vector256<ulong> acc1 = Vector256.Create(Prime32_3, Prime64_1, Prime64_2, Prime64_3);
+        Vector256<ulong> acc2 = Vector256.Create(Prime64_4, Prime32_2, Prime64_5, Prime32_1);
+        byte* secretForScramble = secret + (SecretLengthBytes - StripeLengthBytes);
+        byte* stripeSecret = secret;
+        for (; source < lastStripe; source += StripeLengthBytes)
+        {
+            acc1 = Accumulate256(acc1, source, stripeSecret);
+            acc2 = Accumulate256(acc2, source + 32, stripeSecret + 32);
+            stripeSecret += SecretConsumeRateBytes;
+            if (stripeSecret == secretForScramble)
+            {// End of a block
+                acc1 = ScrambleAccumulator256(acc1, secretForScramble);
+                acc2 = ScrambleAccumulator256(acc2, secretForScramble + 32);
+                stripeSecret = secret;
+            }
+        }
 
-        Accumulate(accumulators, source, secret, StripesPerBlock, true, blocksNum);
-        int offset = BlockLen * blocksNum;
+        stripeSecret = secretForScramble - SecretLastAccStartBytes;
+        acc1 = Accumulate256(acc1, lastStripe, stripeSecret);
+        acc2 = Accumulate256(acc2, lastStripe + 32, stripeSecret + 32);
+        Vector256.Store(acc1, accumulators);
+        Vector256.Store(acc2, accumulators + 4);
+    }
 
-        int stripesNumber = (int)((length - 1 - offset) / StripeLengthBytes);
-        Accumulate(accumulators, source + offset, secret, stripesNumber);
-        Accumulate512(accumulators, source + length - StripeLengthBytes, secret + (SecretLengthBytes - StripeLengthBytes - SecretLastAccStartBytes));
+    private static void HashInternalLoop128(ulong* accumulators, byte* source, byte* lastStripe, byte* secret)
+    {
+        Vector128<ulong> acc1 = Vector128.Create(Prime32_3, Prime64_1);
+        Vector128<ulong> acc2 = Vector128.Create(Prime64_2, Prime64_3);
+        Vector128<ulong> acc3 = Vector128.Create(Prime64_4, Prime32_2);
+        Vector128<ulong> acc4 = Vector128.Create(Prime64_5, Prime32_1);
+        byte* secretForScramble = secret + (SecretLengthBytes - StripeLengthBytes);
+        byte* stripeSecret = secret;
+        for (; source < lastStripe; source += StripeLengthBytes)
+        {
+            acc1 = Accumulate128(acc1, source, stripeSecret);
+            acc2 = Accumulate128(acc2, source + 16, stripeSecret + 16);
+            acc3 = Accumulate128(acc3, source + 32, stripeSecret + 32);
+            acc4 = Accumulate128(acc4, source + 48, stripeSecret + 48);
+            stripeSecret += SecretConsumeRateBytes;
+            if (stripeSecret == secretForScramble)
+            {// End of a block
+                acc1 = ScrambleAccumulator128(acc1, secretForScramble);
+                acc2 = ScrambleAccumulator128(acc2, secretForScramble + 16);
+                acc3 = ScrambleAccumulator128(acc3, secretForScramble + 32);
+                acc4 = ScrambleAccumulator128(acc4, secretForScramble + 48);
+                stripeSecret = secret;
+            }
+        }
+
+        stripeSecret = secretForScramble - SecretLastAccStartBytes;
+        acc1 = Accumulate128(acc1, lastStripe, stripeSecret);
+        acc2 = Accumulate128(acc2, lastStripe + 16, stripeSecret + 16);
+        acc3 = Accumulate128(acc3, lastStripe + 32, stripeSecret + 32);
+        acc4 = Accumulate128(acc4, lastStripe + 48, stripeSecret + 48);
+        Vector128.Store(acc1, accumulators);
+        Vector128.Store(acc2, accumulators + 2);
+        Vector128.Store(acc3, accumulators + 4);
+        Vector128.Store(acc4, accumulators + 6);
+    }
+
+    private static void HashInternalLoopScalar(ulong* accumulators, byte* source, byte* lastStripe, byte* secret)
+    {
+        accumulators[0] = Prime32_3;
+        accumulators[1] = Prime64_1;
+        accumulators[2] = Prime64_2;
+        accumulators[3] = Prime64_3;
+        accumulators[4] = Prime64_4;
+        accumulators[5] = Prime32_2;
+        accumulators[6] = Prime64_5;
+        accumulators[7] = Prime32_1;
+
+        byte* secretForScramble = secret + (SecretLengthBytes - StripeLengthBytes);
+        byte* stripeSecret = secret;
+        for (; source < lastStripe; source += StripeLengthBytes)
+        {
+            AccumulateScalar(accumulators, source, stripeSecret);
+            stripeSecret += SecretConsumeRateBytes;
+            if (stripeSecret == secretForScramble)
+            {// End of a block
+                ScrambleAccumulators(accumulators, secretForScramble);
+                stripeSecret = secret;
+            }
+        }
+
+        AccumulateScalar(accumulators, lastStripe, secretForScramble - SecretLastAccStartBytes);
+    }
+
+    private static void AccumulateScalar(ulong* accumulators, byte* source, byte* secret)
+    {
+        for (int i = 0; i < AccumulatorCount; i++)
+        {
+            ulong sourceVal = ReadUInt64LE(source + (8 * i));
+            ulong sourceKey = sourceVal ^ ReadUInt64LE(secret + (i * 8));
+
+            accumulators[i ^ 1] += sourceVal; // swap adjacent lanes
+            accumulators[i] += Multiply32To64((uint)sourceKey, (uint)(sourceKey >> 32));
+        }
     }
 }

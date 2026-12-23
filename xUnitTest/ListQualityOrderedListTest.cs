@@ -302,6 +302,43 @@ public class ListQualityOrderedListTest
     }
 
     [Fact]
+    public void BinarySearchMatchesLinearSearchWithEveryStrategy()
+    {
+        for (var count = 0; count <= 40; count++)
+        {
+            // Only even values are stored, with duplicates; every odd value and both ends are missing.
+            var random = new Random(count);
+            var values = Enumerable.Range(0, count).Select(_ => random.Next(1, 10) * 2).ToArray();
+            Check(values, x => x, null); // A specialized HotMethod.
+            Check(values, x => (char)x, null); // The default comparer of a value type.
+            Check(values, x => x.ToString("D2"), null); // IComparable<T> of a reference type.
+            Check(values, x => x.ToString("D2"), StringComparer.Ordinal); // A custom comparer.
+            Check(values, x => -x, Comparer<int>.Create((x, y) => y.CompareTo(x)));
+        }
+
+        static void Check<T>(int[] values, Func<int, T> convert, IComparer<T>? comparer)
+            where T : notnull
+        {
+            var list = new OrderedList<T>(values.Select(convert), comparer);
+            var keyValueList = new OrderedKeyValueList<T, int>(comparer);
+            foreach (var x in values)
+            {
+                keyValueList.Add(convert(x), x);
+            }
+
+            for (var x = 1; x <= 19; x++)
+            {
+                var lower = values.Count(y => y < x);
+                var expected = values.Contains(x) ? lower : ~lower;
+                list.BinarySearch(convert(x)).Is(expected);
+                list.IndexOf(convert(x)).Is(Math.Max(expected, -1));
+                keyValueList.BinarySearch(convert(x)).Is(expected);
+                keyValueList.IndexOfKey(convert(x)).Is(Math.Max(expected, -1));
+            }
+        }
+    }
+
+    [Fact]
     public void IndexerAndInterfaceIndexers()
     {
         var list = new OrderedList<int>(new[] { 3, 1, 2 });

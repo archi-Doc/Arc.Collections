@@ -2,7 +2,7 @@
 
 ![Nuget](https://img.shields.io/nuget/v/Arc.Collections) ![Build and Test](https://github.com/archi-Doc/Arc.Collections/workflows/Build%20and%20Test/badge.svg)
 
-Arc.Collections は **.NET 10** 向けの C# コレクションライブラリーです。再利用できるノードを持つソート済みコレクションと重複キー対応コレクション、安定したノードインデックスを持つハッシュマップ、ロックフリーで検索できるスレッドセーフなハッシュテーブル、そしてプール・バッファ・ハッシュ関連のユーティリティを提供します。[NuGet](https://www.nuget.org/packages/Arc.Collections) で公開しています。
+Arc.Collections は **.NET 11** 向けの C# コレクションライブラリーです。再利用できるノードを持つソート済みコレクションと重複キー対応コレクション、安定したノードインデックスを持つハッシュマップ、ロックフリーで検索できるスレッドセーフなハッシュテーブル、そしてプール・バッファ・ハッシュ関連のユーティリティを提供します。[NuGet](https://www.nuget.org/packages/Arc.Collections) で公開しています。
 
 本家はGitHub [archi-Doc/Arc.Collections](https://github.com/archi-Doc/Arc.Collections) にあります。
 
@@ -288,7 +288,7 @@ Console.WriteLine(text.ToString()); // Total: 1234.5
 
 ## Build and test
 
-.NET 10 SDK をインストールした環境で、リポジトリのルートから実行します。
+.NET 11 SDK をインストールした環境で、リポジトリのルートから実行します。
 
 ```sh
 dotnet restore Arc.Collections.slnx

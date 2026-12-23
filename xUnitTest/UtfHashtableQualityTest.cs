@@ -200,6 +200,39 @@ public class UtfHashtableQualityTest
     }
 
     [Fact]
+    public void Utf16HashtableStoresThePassedStringAndKeepsItForEqualKeys()
+    {
+        var table = new Utf16Hashtable<int>();
+        var keys = new[] { "add", "update", "create" }.Select(Copy).ToArray();
+        Assert.True(table.TryAdd(keys[0], 0));
+        table.AddOrUpdate(keys[1], 1);
+        var value = table.GetOrAdd(keys[2], key =>
+        {
+            Assert.Same(keys[2], key);
+            return 2;
+        });
+        Assert.Equal(2, value);
+
+        // Later calls with an equal string or span do not replace the stored key.
+        for (var i = 0; i < keys.Length; i++)
+        {
+            Assert.False(table.TryAdd(Copy(keys[i]), -1));
+            table.AddOrUpdate(Copy(keys[i]), i + 10);
+            Assert.Equal(i + 10, table.GetOrAdd(Copy(keys[i]), Utf16Factory));
+            table.AddOrUpdate(keys[i].AsSpan(), i + 20);
+        }
+
+        var stored = table.ToKeyValuePairs().OrderBy(pair => pair.Value).ToArray();
+        Assert.Equal([20, 21, 22], stored.Select(pair => pair.Value));
+        for (var i = 0; i < keys.Length; i++)
+        {
+            Assert.Same(keys[i], stored[i].Key);
+        }
+
+        static string Copy(string text) => new(text.AsSpan());
+    }
+
+    [Fact]
     public void Utf16HashtableSpanGetOrAddCanInternTheStoredKey()
     {
         var table = new Utf16Hashtable<string>();

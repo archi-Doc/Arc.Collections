@@ -307,6 +307,28 @@ public class ListQualityUnorderedListTest
         enumerator.Dispose();
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void EnumeratorStaysAtTheEnd(int count)
+    {
+        var list = new UnorderedList<string>(Enumerable.Range(1, count).Select(x => x.ToString()));
+        var enumerator = list.GetEnumerator();
+        for (var i = 1; i <= count; i++)
+        {
+            enumerator.MoveNext().IsTrue();
+            enumerator.Current.Is(i.ToString());
+        }
+
+        for (var i = 0; i < 3; i++)
+        {
+            enumerator.MoveNext().IsFalse();
+            enumerator.Current.IsNull();
+            Assert.Throws<InvalidOperationException>(() => ((IEnumerator)enumerator).Current);
+        }
+    }
+
     [Fact]
     public void EnumeratorThrowsAfterModificationAtTheEnd()
     {

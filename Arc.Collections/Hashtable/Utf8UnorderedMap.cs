@@ -501,6 +501,12 @@ public class Utf8UnorderedMap<TValue> : IEnumerable<KeyValuePair<byte[], TValue>
 
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowInvalidEnumeratorState()
+        => throw new InvalidOperationException(
+            "Enumeration has either not started or has already finished.");
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowConcurrentOperationsNotSupported()
         => throw new InvalidOperationException(
             "Concurrent operations are not supported.");
@@ -551,7 +557,7 @@ public class Utf8UnorderedMap<TValue> : IEnumerable<KeyValuePair<byte[], TValue>
             {
                 if (this._index == 0 || this._index == this._count + 1)
                 {
-                    throw new InvalidOperationException();
+                    ThrowInvalidEnumeratorState();
                 }
 
                 return this._current;

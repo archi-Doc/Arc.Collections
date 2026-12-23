@@ -511,23 +511,16 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
     /// </remarks>
     public struct Enumerator : IEnumerator<T>
     {
-        // The array and size are snapshotted so the hot path reads at most one field
-        // (version) through the list reference per MoveNext, instead of three
-        // (version, size, items). Any element change through the list changes the version,
-        // and a capacity change only replaces the array with an identical copy, so a stale
-        // snapshot is never observed (except for AsSpan writes made after a capacity change).
+        // The JIT keeps this struct in registers only while it has at most four fields and
+        // no method that is not inlined takes its address, so MoveNext also ends the enumeration inline.
         private readonly UnorderedList<T> list;
-        private readonly T[] items;
-        private readonly int size;
         private readonly int version;
-        private int index;
+        private int index; // The index of the next element, or -1 after the end.
         private T current;
 
         internal Enumerator(UnorderedList<T> list)
         {
             this.list = list;
-            this.items = list.items;
-            this.size = list.size;
             this.version = list.version;
             this.index = 0;
             this.current = default!;
@@ -542,7 +535,7 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
         {
             get
             {
-                if (this.index == 0 || this.index == this.size + 1)
+                if (this.index <= 0)
                 {
                     ThrowInvalidEnumeratorState();
                 }
@@ -565,16 +558,23 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool MoveNext()
         {
-            var index = this.index;
-            if (this.version == this.list.version &&
-                (uint)index < (uint)this.size)
+            var list = this.list;
+            if (this.version != list.version)
             {
-                this.current = this.items[index];
+                ThrowVersionMismatch();
+            }
+
+            var index = this.index;
+            if ((uint)index < (uint)list.size)
+            {
+                this.current = list.items[index];
                 this.index = index + 1;
                 return true;
             }
 
-            return this.MoveNextRare();
+            this.index = -1;
+            this.current = default!;
+            return false;
         }
 
         void IEnumerator.Reset()
@@ -586,19 +586,6 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
 
             this.index = 0;
             this.current = default!;
-        }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private bool MoveNextRare()
-        {
-            if (this.version != this.list.version)
-            {
-                ThrowVersionMismatch();
-            }
-
-            this.index = this.size + 1;
-            this.current = default!;
-            return false;
         }
 
         [DoesNotReturn]

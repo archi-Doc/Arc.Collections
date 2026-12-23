@@ -4,7 +4,7 @@
 
 日本語ドキュメントは[こちら](doc/README.jp.md)
 
-Arc.Collections is a C# collection library for **.NET 10**.
+Arc.Collections is a C# collection library for **.NET 11**.
 It provides sorted and duplicate-key collections with reusable nodes, hash maps with stable node indexes,
 thread-safe hashtables with lock-free lookups, and pooling, buffer, and hashing utilities.
 It is published on [NuGet](https://www.nuget.org/packages/Arc.Collections).
@@ -270,7 +270,7 @@ shared.Return(); // The final return: all handles and views are now invalid.
 - `SequenceBuilder<T>` and `PooledStringBuilder` copy the spans passed to them, so a span can be stack-allocated (`stackalloc`).
 - `SequenceBuilder<T>.AddRange` copies a span into pooled chunks without requiring one contiguous array.
   `ToReadOnlySequence()` finalizes the builder; later `Add` and `AddRange` calls throw `InvalidOperationException`.
-  Consume the returned sequence before disposing the builder. Reference-containing arrays are cleared on return by default;
+  Consume the returned sequence before disposing the builder. The written elements of reference-containing arrays are cleared on return by default;
   the constructor's `clearArrayOnReturn` argument overrides this behavior.
 - `PooledStringBuilder` formats with the invariant culture unless you pass a provider; a null provider uses the current culture for numbers and dates. `AppendLine` appends `\n`.
 - `PooledStringBuilder.Clear()` retains its current character array for reuse; `Dispose()` returns every array and resets the builder for reuse.
@@ -330,7 +330,7 @@ Console.WriteLine(text.ToString()); // Total: 1234.5
 
 ## Build and test
 
-From the repository root with the .NET 10 SDK installed:
+From the repository root with the .NET 11 SDK installed:
 
 ```sh
 dotnet restore Arc.Collections.slnx

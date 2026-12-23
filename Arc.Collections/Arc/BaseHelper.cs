@@ -138,108 +138,20 @@ public static class BaseHelper
     /// An array of strings where each element represents a line from the source.
     /// Returns an empty array if the source contains no non-empty lines when <paramref name="includeEmptyLines"/> is <see langword="false"/>.
     /// </returns>
-    [Leash.Exempt("Separate span-scanning paths allocate the result array once and avoid intermediate collections and per-line helper calls.")]
     public static string[] SplitLines(ReadOnlySpan<char> source, bool includeEmptyLines = false)
     {
-        if (includeEmptyLines)
+        if (!includeEmptyLines)
         {
-            var count = source.Count(LfChar) + 1;
-            var result = new string[count];
-            var resultIndex = 0;
-            var start = 0;
-            while (true)
-            {
-                var relativeLf = source[start..].IndexOf(LfChar);
-                if (relativeLf < 0)
-                {
-                    break;
-                }
-
-                var lf = start + relativeLf;
-                var end = lf;
-                if (end > start && source[end - 1] == CrChar)
-                {
-                    end--;
-                }
-
-                result[resultIndex++] = source[start..end].ToString();
-                start = lf + 1;
-            }
-
-            result[resultIndex] = source[start..].ToString();
-            return result;
+            return SplitNonEmptyLines(source);
         }
-        else
+
+        var result = new string[source.Count(LfChar) + 1];
+        for (var i = 0; i < result.Length; i++)
         {
-            var count = 0;
-            var start = 0;
-            while (true)
-            {
-                var relativeLf = source[start..].IndexOf(LfChar);
-                if (relativeLf < 0)
-                {
-                    break;
-                }
-
-                var lf = start + relativeLf;
-                var end = lf;
-                if (end > start && source[end - 1] == CrChar)
-                {
-                    end--;
-                }
-
-                if (end > start)
-                {
-                    count++;
-                }
-
-                start = lf + 1;
-            }
-
-            if (start < source.Length)
-            {
-                count++;
-            }
-
-            if (count == 0)
-            {
-                return [];
-            }
-
-            var result = new string[count];
-            var resultIndex = 0;
-            start = 0;
-            while (true)
-            {
-                var relativeLf = source[start..].IndexOf(LfChar);
-                if (relativeLf < 0)
-                {
-                    break;
-                }
-
-                var lf = start + relativeLf;
-                var end = lf;
-
-                if (end > start && source[end - 1] == CrChar)
-                {
-                    end--;
-                }
-
-                if (end > start)
-                {
-                    result[resultIndex++] = source[start..end].ToString();
-                }
-
-                start = lf + 1;
-            }
-
-            if (start < source.Length)
-            {
-                result[resultIndex] = source[start..].ToString();
-            }
-
-            return result;
+            result[i] = new string(ReadLine(ref source));
         }
+
+        return result;
     }
 
     /// <summary>
@@ -791,15 +703,13 @@ public static class BaseHelper
             return text;
         }
 
-        var rest = text.AsSpan(firstLf);
-        var dense = rest.Count(LfChar) > (text.Length >> 5);
-        var extra = dense ? CountLfWithoutCrDense(text, firstLf) : CountLfWithoutCrSparse(text, firstLf);
+        var extra = CountLfWithoutCr(text, firstLf);
         if (extra == 0)
         {
             return text;
         }
 
-        return dense
+        return extra > (text.Length >> 6)
             ? string.Create(text.Length + extra, text, static (destination, source) => CopyLfToCrLfDense(source, destination))
             : string.Create(text.Length + extra, text, static (destination, source) => CopyLfToCrLfSparse(source, destination));
     }
@@ -1119,55 +1029,172 @@ public static class BaseHelper
         return array;
     }
 
-    private static int CountLfWithoutCrDense(string text, int firstLf)
+    [SkipLocalsInit]
+    private static string[] SplitNonEmptyLines(ReadOnlySpan<char> source)
     {
-        var extra = 0;
-        for (var i = firstLf; (uint)i < (uint)text.Length; i++)
+        // Collect the lines in a single scan, then allocate the result with its exact length.
+        Span<(int Start, int Length)> lines = stackalloc (int Start, int Length)[StackallocThreshold / 8];
+        (int Start, int Length)[]? rentedArray = null;
+        var count = 0;
+        var rest = source;
+        while (rest.Length > 0)
         {
-            if (text[i] == LfChar && (i == 0 || text[i - 1] != CrChar))
+            var start = source.Length - rest.Length;
+            var length = ReadLine(ref rest).Length;
+            if (length > 0)
             {
-                extra++;
+                if (count == lines.Length)
+                {
+                    GrowLines(ref lines, ref rentedArray);
+                }
+
+                lines[count++] = (start, length);
             }
         }
 
-        return extra;
+        var result = count == 0 ? [] : new string[count];
+        for (var i = 0; i < result.Length; i++)
+        {
+            var (start, length) = lines[i];
+            result[i] = new string(source.Slice(start, length));
+        }
+
+        if (rentedArray is not null)
+        {
+            ArrayPool<(int Start, int Length)>.Shared.Return(rentedArray);
+        }
+
+        return result;
     }
 
-    private static int CountLfWithoutCrSparse(string text, int index)
+    /// <summary>
+    /// Returns the first line of <paramref name="source"/> without its line break, and removes both from <paramref name="source"/>.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ReadOnlySpan<char> ReadLine(ref ReadOnlySpan<char> source)
     {
-        var extra = 0;
-        while (true)
-        {
-            if (index == 0 || text[index - 1] != CrChar)
-            {
-                extra++;
-            }
-
-            var next = text.AsSpan(index + 1).IndexOf(LfChar);
-            if (next < 0)
-            {
-                return extra;
-            }
-
-            index += next + 1;
+        var line = source;
+        var length = source.IndexOf(LfChar);
+        if (length < 0)
+        {// Last line: a trailing carriage return stays in the line.
+            source = default;
+            return line;
         }
+
+        source = source.Slice(length + 1);
+        if (length > 0 && line[length - 1] == CrChar)
+        {
+            length--;
+        }
+
+        return line.Slice(0, length);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void GrowLines(ref Span<(int Start, int Length)> lines, ref (int Start, int Length)[]? rentedArray)
+    {
+        var newArray = ArrayPool<(int Start, int Length)>.Shared.Rent(lines.Length * 2);
+        lines.CopyTo(newArray);
+        if (rentedArray is not null)
+        {
+            ArrayPool<(int Start, int Length)>.Shared.Return(rentedArray);
+        }
+
+        rentedArray = newArray;
+        lines = newArray;
+    }
+
+    private static int CountLfWithoutCr(string text, int index)
+    {
+        var count = 0;
+        if (index == 0)
+        {// Nothing precedes the first character, which is a line feed.
+            count++;
+            index++;
+        }
+
+        ref var reference = ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetReference(text.AsSpan()));
+        if (Vector256.IsHardwareAccelerated)
+        {
+            for (; index <= text.Length - Vector256<ushort>.Count; index += Vector256<ushort>.Count)
+            {
+                var lf = Vector256.Equals(Vector256.LoadUnsafe(ref reference, (nuint)index), Vector256.Create((ushort)LfChar));
+                var afterCr = Vector256.Equals(Vector256.LoadUnsafe(ref reference, (nuint)index - 1), Vector256.Create((ushort)CrChar));
+                count += Vector256.CountWhereAllBitsSet(Vector256.AndNot(lf, afterCr));
+            }
+        }
+
+        if (Vector128.IsHardwareAccelerated)
+        {
+            for (; index <= text.Length - Vector128<ushort>.Count; index += Vector128<ushort>.Count)
+            {
+                var lf = Vector128.Equals(Vector128.LoadUnsafe(ref reference, (nuint)index), Vector128.Create((ushort)LfChar));
+                var afterCr = Vector128.Equals(Vector128.LoadUnsafe(ref reference, (nuint)index - 1), Vector128.Create((ushort)CrChar));
+                count += Vector128.CountWhereAllBitsSet(Vector128.AndNot(lf, afterCr));
+            }
+        }
+
+        for (; index < text.Length; index++)
+        {
+            if (text[index] == LfChar && text[index - 1] != CrChar)
+            {
+                count++;
+            }
+        }
+
+        return count;
     }
 
     private static void CopyLfToCrLfDense(string source, Span<char> destination)
     {
+        var i = 0;
         var position = 0;
-        for (var i = 0; i < source.Length; i++)
+        if (Vector128.IsHardwareAccelerated)
         {
-            char c = source[i];
+            ref var sourceReference = ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetReference(source.AsSpan()));
+            ref var destinationReference = ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetReference(destination));
+            while (i <= source.Length - Vector128<ushort>.Count)
+            {
+                // Copy a whole block, which fits because the rest of the destination is never shorter than the rest of the source,
+                // then continue at the first line feed in it, if any.
+                var block = Vector128.LoadUnsafe(ref sourceReference, (nuint)i);
+                block.StoreUnsafe(ref destinationReference, (nuint)position);
+                var lf = Vector128.Equals(block, Vector128.Create((ushort)LfChar)).ExtractMostSignificantBits();
+                if (lf == 0)
+                {
+                    i += Vector128<ushort>.Count;
+                    position += Vector128<ushort>.Count;
+                    continue;
+                }
+
+                var offset = BitOperations.TrailingZeroCount(lf);
+                i += offset;
+                position += offset;
+                if (i == 0 || source[i - 1] != CrChar)
+                {
+                    destination[position++] = CrChar;
+                }
+
+                destination[position++] = LfChar;
+                i++;
+                while ((uint)i < (uint)source.Length && source[i] == LfChar)
+                {// Blank lines: no carriage return precedes these line feeds.
+                    destination[position++] = CrChar;
+                    destination[position++] = LfChar;
+                    i++;
+                }
+            }
+        }
+
+        for (; i < source.Length; i++)
+        {
+            var c = source[i];
             if (c == LfChar && (i == 0 || source[i - 1] != CrChar))
             {
                 destination[position++] = CrChar;
-                destination[position++] = LfChar;
             }
-            else
-            {
-                destination[position++] = c;
-            }
+
+            destination[position++] = c;
         }
     }
 
