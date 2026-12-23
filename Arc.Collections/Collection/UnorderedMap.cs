@@ -573,38 +573,7 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
             return;
         }
 
-        var previous = node.previous;
-        var next = node.next;
-
-        if (node.key is null)
-        {
-            if (previous < 0)
-            {
-                this.nullList = next;
-            }
-            else
-            {
-                nodes[previous].next = next;
-            }
-        }
-        else
-        {
-            var bucketIndex = node.hashCode & this.hashMask;
-
-            if (previous < 0)
-            {
-                this.buckets[bucketIndex] = next;
-            }
-            else
-            {
-                nodes[previous].next = next;
-            }
-        }
-
-        if (next >= 0)
-        {
-            nodes[next].previous = previous;
-        }
+        this.Unlink(nodes, ref node);
 
         node.previous = Node.UnusedMarker;
         node.next = this.freeList;
@@ -671,38 +640,7 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
             return false;
         }
 
-        var previous = node.previous;
-        var next = node.next;
-
-        if (node.key is null)
-        {
-            if (previous < 0)
-            {
-                this.nullList = next;
-            }
-            else
-            {
-                nodes[previous].next = next;
-            }
-        }
-        else
-        {
-            var bucketIndex = node.hashCode & this.hashMask;
-
-            if (previous < 0)
-            {
-                this.buckets[bucketIndex] = next;
-            }
-            else
-            {
-                nodes[previous].next = next;
-            }
-        }
-
-        if (next >= 0)
-        {
-            nodes[next].previous = previous;
-        }
+        this.Unlink(nodes, ref node);
 
         if (key is null)
         {
@@ -1739,6 +1677,34 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
         }
 
         return this.nodeCount++;
+    }
+
+    /// <summary>
+    /// Removes a node from its bucket or the null-key list, leaving the node's own fields unchanged.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void Unlink(Node[] nodes, ref Node node)
+    {
+        var previous = node.previous;
+        var next = node.next;
+
+        if (previous >= 0)
+        {
+            nodes[previous].next = next;
+        }
+        else if (node.key is null)
+        {
+            this.nullList = next;
+        }
+        else
+        {
+            this.buckets[node.hashCode & this.hashMask] = next;
+        }
+
+        if (next >= 0)
+        {
+            nodes[next].previous = previous;
+        }
     }
 
     private void Resize()

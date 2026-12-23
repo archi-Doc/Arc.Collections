@@ -34,7 +34,7 @@ public class BinarySearchTest
     {
         this.Comparer = Comparer<int>.Default;
         this.IntArray = new int[this.Length];
-        var r = new Random();
+        var r = new Random(12); // Each benchmark runs in its own process, so use the same data for all of them.
         for (var n = 0; n < this.Length; n++)
         {
             this.IntArray[n] = r.Next(this.Length);

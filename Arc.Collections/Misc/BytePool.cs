@@ -765,19 +765,8 @@ public class BytePool
     public static BytePool CreateExponential(int maxArrayLength = DefaultMaxArrayLength, int poolLimit = DefaultPoolLimit)
     {
         var bytePool = new BytePool();
-        if (maxArrayLength <= 0)
-        {
-            maxArrayLength = DefaultMaxArrayLength;
-        }
-        else if (maxArrayLength > MaxPooledArrayLength)
-        {
-            maxArrayLength = MaxPooledArrayLength;
-        }
-
-        // Buckets above the rounded-up maximum array length stay null.
-        var leadingZero = BitOperations.LeadingZeroCount((uint)maxArrayLength - 1);
         var limit = 1;
-        for (var i = leadingZero; i <= 32; i++)
+        for (var i = GetFirstBucketIndex(maxArrayLength); i <= 32; i++)
         {
             bytePool.buckets[i] = new(1 << (32 - i), limit);
             limit <<= 1;
@@ -798,18 +787,7 @@ public class BytePool
     public static BytePool CreateFlat(int maxArrayLength = DefaultMaxArrayLength, int poolLimit = DefaultPoolLimit)
     {
         var bytePool = new BytePool();
-        if (maxArrayLength <= 0)
-        {
-            maxArrayLength = DefaultMaxArrayLength;
-        }
-        else if (maxArrayLength > MaxPooledArrayLength)
-        {
-            maxArrayLength = MaxPooledArrayLength;
-        }
-
-        // Buckets above the rounded-up maximum array length stay null.
-        var leadingZero = BitOperations.LeadingZeroCount((uint)maxArrayLength - 1);
-        for (var i = leadingZero; i <= 32; i++)
+        for (var i = GetFirstBucketIndex(maxArrayLength); i <= 32; i++)
         {
             bytePool.buckets[i] = new(1 << (32 - i), poolLimit);
         }
@@ -817,9 +795,18 @@ public class BytePool
         return bytePool;
     }
 
+    /// <summary>
+    /// Gets the index of the largest bucket; buckets above the rounded-up maximum array length stay null.
+    /// </summary>
+    private static int GetFirstBucketIndex(int maxArrayLength)
+    {
+        maxArrayLength = maxArrayLength <= 0 ? DefaultMaxArrayLength : Math.Min(maxArrayLength, MaxPooledArrayLength);
+        return BitOperations.LeadingZeroCount((uint)maxArrayLength - 1);
+    }
+
     #region FieldAndProperty
 
-    private Bucket?[] buckets;
+    private readonly Bucket?[] buckets;
 
     #endregion
 

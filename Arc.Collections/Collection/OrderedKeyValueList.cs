@@ -158,7 +158,7 @@ public class OrderedKeyValueList<TKey, TValue> :
     /// </summary>
     /// <param name="dictionary">The dictionary to copy.</param>
     /// <param name="comparer">The comparer to use for comparing keys, or <see langword="null"/> to use <see cref="Comparer{T}.Default"/>.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="dictionary"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="dictionary"/> or one of its keys is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">Comparing keys failed while the entries were sorted, for example
     /// because the comparer threw or the keys are not comparable. The original exception is the
     /// <see cref="Exception.InnerException"/>; <see cref="Add(TKey, TValue)"/> would throw it directly.</exception>
@@ -184,6 +184,11 @@ public class OrderedKeyValueList<TKey, TValue> :
             else
             {
                 dictionary.Keys.CopyTo(this.keys, 0);
+                if (default(TKey) is null && Array.IndexOf(this.keys, default!, 0, count) >= 0)
+                {// Unlike the BCL dictionaries, a custom dictionary may contain a null key.
+                    ThrowArgumentNullKey();
+                }
+
                 dictionary.Values.CopyTo(this.values, 0);
             }
 
@@ -356,25 +361,7 @@ public class OrderedKeyValueList<TKey, TValue> :
         => this.Add(item.Key, item.Value);
 
     bool ICollection<KeyValuePair<TKey, TValue>>.Contains(KeyValuePair<TKey, TValue> item)
-    {
-        var (start, end) = this.RangeOfKey(item.Key);
-        if (start < 0)
-        {
-            return false;
-        }
-
-        var values = this.values;
-        var comparer = EqualityComparer<TValue>.Default;
-        for (var i = start; i < end; i++)
-        {
-            if (comparer.Equals(values[i], item.Value))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+        => this.IndexOfEntry(item.Key, item.Value) >= 0;
 
     bool ICollection<KeyValuePair<TKey, TValue>>.Remove(KeyValuePair<TKey, TValue> item)
         => this.Remove(item.Key, item.Value);
@@ -785,29 +772,14 @@ public class OrderedKeyValueList<TKey, TValue> :
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     public bool Remove(TKey key, TValue value)
     {
-        if (key is null)
-        {
-            ThrowArgumentNullKey();
-        }
-
-        var (start, end) = this.RangeOfKey(key);
-        if (start < 0)
+        var index = this.IndexOfEntry(key, value);
+        if (index < 0)
         {
             return false;
         }
 
-        var values = this.values;
-        var comparer = EqualityComparer<TValue>.Default;
-        for (var i = start; i < end; i++)
-        {
-            if (comparer.Equals(values[i], value))
-            {
-                this.RemoveAt(i);
-                return true;
-            }
-        }
-
-        return false;
+        this.RemoveAt(index);
+        return true;
     }
 
     /// <summary>
@@ -1100,6 +1072,25 @@ public class OrderedKeyValueList<TKey, TValue> :
     [DoesNotReturn]
     private static void ThrowInvalidRange()
         => throw new InvalidOperationException("The search range is outside the bounds of the internal array.");
+
+    /// <summary>
+    /// Returns the index of the first entry matching both the key and the value, or -1 if there is none.
+    /// </summary>
+    private int IndexOfEntry(TKey key, TValue value)
+    {
+        var (start, end) = this.RangeOfKey(key); // (-1, -1) if the key is not found.
+        var values = this.values;
+        var comparer = EqualityComparer<TValue>.Default;
+        for (var i = start; i < end; i++)
+        {
+            if (comparer.Equals(values[i], value))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
 
     private static int ComputeNewCapacity(int capacity, int min)
     {

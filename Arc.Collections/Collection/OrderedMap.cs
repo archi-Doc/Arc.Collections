@@ -351,23 +351,8 @@ public class OrderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>>
     /// <returns><see langword="true"/> if the value is found; otherwise, <see langword="false"/>.</returns>
     public bool ContainsValue(TValue value)
     {
-        var node = this.First;
-        if (value is null)
-        {
-            while (node is not null)
-            {
-                if (node.Value is null)
-                {
-                    return true;
-                }
-
-                node = node.Next;
-            }
-
-            return false;
-        }
-
         var comparer = EqualityComparer<TValue>.Default;
+        var node = this.First;
         while (node is not null)
         {
             if (comparer.Equals(node.Value, value))
@@ -1186,9 +1171,6 @@ public class OrderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>>
         }
 
         void IEnumerator.Reset()
-            => this.ResetCore();
-
-        private void ResetCore()
         {
             if (this.version != this.map.version)
             {

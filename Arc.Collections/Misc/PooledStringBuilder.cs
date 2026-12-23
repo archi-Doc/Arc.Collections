@@ -517,12 +517,17 @@ public ref struct PooledStringBuilder
     private void AppendFormattedSlow<T>(T value, ReadOnlySpan<char> format, IFormatProvider? formatProvider, char[]? array, int index)
         where T : ISpanFormattable
     {
+        var minimumCapacity = DefaultInitialCapacity;
         if (array is not null)
         {
             if (index != 0)
             {
                 this.AddSegment(array, index);
-                array = null;
+            }
+            else
+            {// The value has just failed to fit in this whole chunk, so start with a larger one.
+                minimumCapacity = GetNextChunkCapacity(array.Length);
+                CharPool.Return(array);
             }
 
             this.currentArray = null;
@@ -531,10 +536,7 @@ public ref struct PooledStringBuilder
 
         while (true)
         {
-            if (array is null)
-            {
-                array = this.RentChunk(DefaultInitialCapacity);
-            }
+            array = this.RentChunk(minimumCapacity);
 
             bool succeeded;
             int charsWritten;
@@ -560,7 +562,6 @@ public ref struct PooledStringBuilder
             var currentLength = array.Length;
 
             CharPool.Return(array);
-            array = null;
 
             if (currentLength >= MaxChunkCapacity)
             {
@@ -569,7 +570,7 @@ public ref struct PooledStringBuilder
                 return;
             }
 
-            array = this.RentChunk(GetNextChunkCapacity(currentLength));
+            minimumCapacity = GetNextChunkCapacity(currentLength);
         }
     }
 

@@ -286,29 +286,10 @@ public static class BaseHelper
     {
         for (var i = 0; i < span.Length; i++)
         {
-            var val = span[i];
-
-            if (val <= 0xFF)
+            if (IsSeparator(span[i]))
             {
-                if (SeparatorCharFlags[val])
-                {
-                    return i;
-                }
-
-                // Not separator.
-                continue;
-            }
-
-            if (val >= '\u2000' && val <= '\u200A')
-            {// U+2000 to U+200A
                 return i;
             }
-            else if (val == '\u2028' || val == '\u2029' || val == '\u3000')
-            {// U+2028, U+2029, U+3000
-                return i;
-            }
-
-            // Not separator.
         }
 
         return -1;
@@ -323,6 +304,7 @@ public static class BaseHelper
     /// Separators are U+0009 through U+000D, U+0020, ',', ';', U+0085, U+00A0,
     /// U+2000 through U+200A, U+2028, U+2029, and U+3000. Other Unicode whitespace is not included.
     /// </returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsSeparator(char value)
     {
         if (value <= 0xFF)
@@ -855,24 +837,9 @@ public static class BaseHelper
     /// <returns>The number of decimal characters required to represent the value.</returns>
     public static int CountDecimalChars(int value)
     {
-        if (value == 0)
-        {
-            return 1;
-        }
-        else if (value > 0)
-        {
-            var v2 = (uint)value;
-            int bits = 32 - BitOperations.LeadingZeroCount(v2);
-            int log10 = (bits * 1233) >> 12;
-            return log10 + ((v2 >= Pow10[log10]) ? 1 : 0);
-        }
-        else
-        {
-            var v2 = (uint)-value;
-            int bits = 32 - BitOperations.LeadingZeroCount(v2);
-            int log10 = (bits * 1233) >> 12;
-            return log10 + 1 + ((v2 >= Pow10[log10]) ? 1 : 0);
-        }
+        return value >= 0
+            ? CountDecimalChars((uint)value)
+            : CountDecimalChars(unchecked((uint)-value)) + 1;
     }
 
     /// <summary>
@@ -880,6 +847,7 @@ public static class BaseHelper
     /// </summary>
     /// <param name="value">The 32-bit unsigned integer value.</param>
     /// <returns>The number of decimal characters required to represent the value.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int CountDecimalChars(uint value)
     {
         if (value == 0)
@@ -899,24 +867,9 @@ public static class BaseHelper
     /// <returns>The number of decimal characters required to represent the value.</returns>
     public static int CountDecimalChars(long value)
     {
-        if (value == 0)
-        {
-            return 1;
-        }
-        else if (value > 0)
-        {
-            var v2 = (ulong)value;
-            int bits = 64 - BitOperations.LeadingZeroCount(v2);
-            int log10 = (bits * 1233) >> 12;
-            return log10 + ((v2 >= Pow10B[log10]) ? 1 : 0);
-        }
-        else
-        {
-            var v2 = (ulong)-value;
-            int bits = 64 - BitOperations.LeadingZeroCount(v2);
-            int log10 = (bits * 1233) >> 12;
-            return log10 + 1 + ((v2 >= Pow10B[log10]) ? 1 : 0);
-        }
+        return value >= 0
+            ? CountDecimalChars((ulong)value)
+            : CountDecimalChars(unchecked((ulong)-value)) + 1;
     }
 
     /// <summary>
@@ -924,6 +877,7 @@ public static class BaseHelper
     /// </summary>
     /// <param name="value">The 64-bit unsigned integer value.</param>
     /// <returns>The number of decimal characters required to represent the value.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int CountDecimalChars(ulong value)
     {
         if (value == 0)

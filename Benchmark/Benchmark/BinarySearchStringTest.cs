@@ -26,7 +26,7 @@ public class BinarySearchStringTest
     public void Setup()
     {
         this.StringArray = new string[this.Length];
-        var r = new Random();
+        var r = new Random(12); // Each benchmark runs in its own process, so use the same data for all of them.
         for (var n = 0; n < this.Length; n++)
         {
             this.StringArray[n] = r.Next(this.Length).ToString();

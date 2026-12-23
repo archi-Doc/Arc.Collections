@@ -114,52 +114,7 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
         /// <summary>
         /// Gets the next node in map order, or <see langword="null"/> for the last node or an unused node.
         /// </summary>
-        public Node? Next
-        {
-            get
-            {
-                Node treeNode;
-                if (this.IsSingleNode)
-                {
-                    treeNode = this;
-                }
-                else if (this.IsLinkedListNode)
-                {
-                    var next = this.ListNext!;
-                    if (next.IsLinkedListNode)
-                    {
-                        return next;
-                    }
-
-                    treeNode = next;
-                }
-                else
-                {
-                    return this.ListNext;
-                }
-
-                if (treeNode.Right is not null)
-                {
-                    var node = treeNode.Right;
-                    while (node.Left is not null)
-                    {
-                        node = node.Left;
-                    }
-
-                    return node;
-                }
-
-                var current = treeNode;
-                var parent = treeNode.Parent;
-                while (parent is not null && ReferenceEquals(current, parent.Right))
-                {
-                    current = parent;
-                    parent = parent.Parent;
-                }
-
-                return parent;
-            }
-        }
+        public Node? Next => GetNextNode(this);
 
         /// <summary>
         /// Changes the value without checking whether the node is in use. Outstanding enumerators stay valid.
@@ -389,23 +344,8 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     /// <returns><see langword="true"/> if the value is found; otherwise, <see langword="false"/>.</returns>
     public bool ContainsValue(TValue value)
     {
-        var node = this.First;
-        if (value is null)
-        {
-            while (node is not null)
-            {
-                if (node.Value is null)
-                {
-                    return true;
-                }
-
-                node = node.Next;
-            }
-
-            return false;
-        }
-
         var comparer = EqualityComparer<TValue>.Default;
+        var node = this.First;
         while (node is not null)
         {
             if (comparer.Equals(node.Value, value))
