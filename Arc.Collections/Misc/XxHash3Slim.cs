@@ -366,15 +366,15 @@ public static unsafe class XxHash3Slim
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static uint ReadUInt32LE(byte* data) =>
-        BitConverter.IsLittleEndian ?
-            Unsafe.ReadUnaligned<uint>(data) :
-            BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<uint>(data));
+        BitConverter.IsLittleEndian
+            ? Unsafe.ReadUnaligned<uint>(data)
+            : BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<uint>(data));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong ReadUInt64LE(byte* data) =>
-        BitConverter.IsLittleEndian ?
-            Unsafe.ReadUnaligned<ulong>(data) :
-            BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<ulong>(data));
+        BitConverter.IsLittleEndian
+            ? Unsafe.ReadUnaligned<ulong>(data)
+            : BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<ulong>(data));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong XorShift(ulong value, int shift)
@@ -613,9 +613,9 @@ public static unsafe class XxHash3Slim
         Vector256<uint> sourceKeyLow = Vector256.Shuffle(sourceKey, Vector256.Create(1u, 0, 3, 0, 5, 0, 7, 0));
         Vector256<uint> sourceSwap = Vector256.Shuffle(sourceVec, Vector256.Create(2u, 3, 0, 1, 6, 7, 4, 5));
         Vector256<ulong> sum = accVec + sourceSwap.AsUInt64();
-        Vector256<ulong> product = Avx2.IsSupported ?
-            Avx2.Multiply(sourceKey, sourceKeyLow) :
-            (sourceKey & Vector256.Create(~0u, 0u, ~0u, 0u, ~0u, 0u, ~0u, 0u)).AsUInt64() * (sourceKeyLow & Vector256.Create(~0u, 0u, ~0u, 0u, ~0u, 0u, ~0u, 0u)).AsUInt64();
+        Vector256<ulong> product = Avx2.IsSupported
+            ? Avx2.Multiply(sourceKey, sourceKeyLow)
+            : (sourceKey & Vector256.Create(~0u, 0u, ~0u, 0u, ~0u, 0u, ~0u, 0u)).AsUInt64() * (sourceKeyLow & Vector256.Create(~0u, 0u, ~0u, 0u, ~0u, 0u, ~0u, 0u)).AsUInt64();
 
         accVec = product + sum;
         return accVec;
@@ -648,9 +648,9 @@ public static unsafe class XxHash3Slim
         else
         {
             Vector128<uint> sourceLow = Vector128.Shuffle(source, Vector128.Create(1u, 0, 3, 0));
-            return Sse2.IsSupported ?
-                Sse2.Multiply(source, sourceLow) :
-                (source & Vector128.Create(~0u, 0u, ~0u, 0u)).AsUInt64() * (sourceLow & Vector128.Create(~0u, 0u, ~0u, 0u)).AsUInt64();
+            return Sse2.IsSupported
+                ? Sse2.Multiply(source, sourceLow)
+                : (source & Vector128.Create(~0u, 0u, ~0u, 0u)).AsUInt64() * (sourceLow & Vector128.Create(~0u, 0u, ~0u, 0u)).AsUInt64();
         }
     }
 

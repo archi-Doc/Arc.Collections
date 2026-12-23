@@ -110,6 +110,35 @@ public class ListQualityOrderedListTest
         list.ToArray().Is(existing.Concat(batch).OrderBy(x => x.Key));
     }
 
+    [Theory]
+    [InlineData(0, 0)] // Into an empty list.
+    [InlineData(20, 100)] // Every added element precedes the existing ones.
+    [InlineData(20, 8)] // The smallest added elements precede every existing one.
+    [InlineData(20, 0)] // Interleaved, with equal keys on both sides.
+    [InlineData(200, 5)] // Several added elements fall between two existing ones.
+    public void UnsortedBatchIsMergedStably(int existingCount, int firstKey)
+    {
+        // Sequence shows where equal elements were placed. Value types and reference types use different comparisons.
+        for (var seed = 0; seed < 8; seed++)
+        {
+            var random = new Random(seed);
+            var keys = Enumerable.Range(0, existingCount).Select(_ => firstKey + random.Next(20)).ToArray();
+            var batchKeys = Enumerable.Range(0, 60).Select(_ => random.Next(25)).ToArray();
+
+            var values = keys.Select((x, i) => new KeyedValue(x, i)).ToArray();
+            var valueBatch = batchKeys.Select((x, i) => new KeyedValue(x, 1000 + i)).ToArray();
+            var valueList = new OrderedList<KeyedValue>(values);
+            valueList.AddRange(valueBatch);
+            valueList.ToArray().Is(values.Concat(valueBatch).OrderBy(x => x.Key));
+
+            var entries = keys.Select((x, i) => new Entry(x, i)).ToArray();
+            var entryBatch = batchKeys.Select((x, i) => new Entry(x, 1000 + i)).ToArray();
+            var entryList = new OrderedList<Entry>(entries, EntryComparer);
+            entryList.AddRange(entryBatch);
+            entryList.ToArray().Is(entries.Concat(entryBatch).OrderBy(x => x.Key));
+        }
+    }
+
     [Fact]
     public void ValueTypeWithDefaultComparerAndNoHotMethod()
     {

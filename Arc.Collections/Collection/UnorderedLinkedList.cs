@@ -474,11 +474,11 @@ public class UnorderedLinkedList<T> : ICollection<T>, IReadOnlyCollection<T>, IC
         var node = head;
         if (value is not null)
         {
-            // EqualityComparer<T>.Default is invoked directly (not via a local) so the JIT
-            // reliably devirtualizes and inlines the comparison for value types.
+            // Looked up once: for reference types, shared generic code would repeat the lookup for every node.
+            var comparer = EqualityComparer<T>.Default;
             do
             {
-                if (EqualityComparer<T>.Default.Equals(node.value, value))
+                if (comparer.Equals(node.value, value))
                 {
                     return node;
                 }
@@ -522,9 +522,10 @@ public class UnorderedLinkedList<T> : ICollection<T>, IReadOnlyCollection<T>, IC
         var node = last;
         if (value is not null)
         {
+            var comparer = EqualityComparer<T>.Default;
             do
             {
-                if (EqualityComparer<T>.Default.Equals(node.value, value))
+                if (comparer.Equals(node.value, value))
                 {
                     return node;
                 }

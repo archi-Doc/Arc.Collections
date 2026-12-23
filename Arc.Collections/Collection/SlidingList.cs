@@ -6,7 +6,9 @@ using System.Runtime.CompilerServices;
 
 namespace Arc.Collections;
 
+#pragma warning disable SA1202 // Elements should be ordered by access
 #pragma warning disable SA1204 // Static elements should appear before instance elements
+#pragma warning disable SA1315 // Parameters should match inherited names (the IList<T> members take positions, not indexes)
 
 /// <summary>
 /// Represents an explicitly resizable ring buffer whose elements are identified by a <b>position</b>
@@ -544,7 +546,11 @@ public class SlidingList<T> : IList<T>, IReadOnlyList<T>
     /// <exception cref="ArgumentNullException">The value being set is <see langword="null"/>.</exception>
     public T this[int position]
     {
-        get => this.GetOrDefault(position) ?? throw ThrowHelper.PositionOutOfRange();
+        get
+        {
+            return this.GetOrDefault(position) ?? throw ThrowHelper.PositionOutOfRange();
+        }
+
         set
         {
             if (!this.TrySet(position, value))

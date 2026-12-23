@@ -12,6 +12,7 @@ using Arc.Collections.HotMethod;
 
 namespace Arc.Collections;
 
+#pragma warning disable SA1202 // Elements should be ordered by access
 #pragma warning disable SA1611 // Element parameters should be documented
 #pragma warning disable SA1615 // Element return value should be documented
 #pragma warning disable SA1642 // Constructor summary documentation should begin with standard text
@@ -387,17 +388,28 @@ public class OrderedList<T> : UnorderedList<T>, IList<T>, IReadOnlyList<T>
                 this.SortStable(buffer);
             }
 
-            for (var i = count - 1; i >= 0; i--)
+            var last = count - 1;
+            for (; last >= 0 && existingEnd > 0; last--)
             {
-                var value = buffer[i].Value;
+                var value = buffer[last].Value;
 
                 // The upper bound keeps existing equal elements before the added one.
                 var index = this.UpperBoundExclusiveCore(value, 0, existingEnd);
                 var moved = existingEnd - index;
-                Array.Copy(items, index, items, mergedStart - moved, moved);
+                if (moved > 0)
+                {
+                    Array.Copy(items, index, items, mergedStart - moved, moved);
+                }
+
                 mergedStart -= moved + 1;
                 items[mergedStart] = value;
                 existingEnd = index;
+            }
+
+            // Every existing element has been moved: the rest of the batch fills the front in order.
+            for (; last >= 0; last--)
+            {
+                items[last] = buffer[last].Value;
             }
         }
         catch

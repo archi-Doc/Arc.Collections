@@ -211,7 +211,7 @@ Console.WriteLine(ids.TryGetValue("alice"u8, out var id) ? id : -1); // 2
 ### BytePool
 
 - `Rent(length)` は、所有参照を 1 つ持つ `RentedArray` を返します。`RentedMemory` と `RentedReadOnlyMemory` は、その一部の範囲を表すビューです。
-- プールされた配列の長さはバケットの 2 の累乗サイズで、内容は**クリアされていません**。0 や最大のバケットを超える長さを要求すると、プールされない配列が返されます。
+- 借りた配列の内容は**クリアされていません**。プールされた配列の長さはバケットの 2 の累乗サイズです。0 や最大のバケットを超える長さを要求すると、ちょうどその長さのプールされない配列が返されます。
 - `BytePool.Default` は 16 MiB までの配列をプールし、合計で約 200 MiB まで保持します。`CreateExponential` と `CreateFlat` では別の上限を設定できます。
 - ハンドルのコピーやビューの作成（`AsMemory`、`AsReadOnlyMemory`、`ReadOnly`、`Slice`）では、所有者は**増えません**。`IncrementAndShare` は所有者を増やします。所有参照はそれぞれちょうど 1 回だけ返却または破棄してください。
 - 最後の返却の後は、すべてのハンドルとビューが無効になります。配列とその `RentedArray` が別の借り手に渡る可能性があるためです。
@@ -236,6 +236,7 @@ shared.Return(); // 最後の返却：これ以降、すべてのハンドルと
 
 - `SpanOwner<T>`、`SequenceBuilder<T>`、`PooledStringBuilder` は、プールされた配列を所有する `ref struct` 型です。リソースを所有している間はコピーせず、破棄は 1 回だけ行い、破棄後はその span やシーケンスを使わないでください。
 - `SpanOwner<T>` は、借りた配列を使用前にクリアしません。`BaseHelper.StackallocThreshold`（1024）は、`stackalloc` で確保する作業用 span の推奨上限サイズです。
+- `SequenceBuilder<T>` と `PooledStringBuilder` は渡された span の内容をコピーするため、`stackalloc` で確保した span も渡せます。
 - `SequenceBuilder<T>.ToReadOnlySequence()` はビルダーを確定させます。以降の `Add` 呼び出しは `InvalidOperationException` をスローします。
 - `PooledStringBuilder` は、プロバイダーを渡さない限りインバリアントカルチャで書式設定します。null のプロバイダーを渡すと、数値と日付は現在のカルチャで書式設定されます。`AppendLine` は `\n` を追加します。
 

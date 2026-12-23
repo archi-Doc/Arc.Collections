@@ -324,7 +324,10 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
             return CollectionHelper.ThrowKeyNotFound<TValue>();
         }
 
-        set => this.Add(key, value);
+        set
+        {
+            this.Add(key, value);
+        }
     }
 
     /// <summary>
@@ -451,7 +454,7 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     /// <param name="value">The value to match, using <see cref="EqualityComparer{T}.Default"/>.</param>
     /// <returns><see langword="true"/> if a node was removed; otherwise, <see langword="false"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool Remove(TKey key, TValue value)
+    public bool Remove(TKey? key, TValue value)
     {
         var node = this.FindNode(key, value);
         if (node is null)

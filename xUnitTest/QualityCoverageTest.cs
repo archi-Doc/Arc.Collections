@@ -48,6 +48,43 @@ public class QualityCoverageTest
         }
     }
 
+    [Theory]
+    [InlineData('x')]
+    [InlineData('あ')]
+    public void SeparatorSearchInLongTextAgreesWithIsSeparator(char filler)
+    {
+        // Long text is searched one character at a time first, and then with a separate vectorized set of separators.
+        var separators = new List<char>();
+        var text = new char[40];
+        Array.Fill(text, filler);
+        for (var i = 0; i <= char.MaxValue; i++)
+        {
+            var isSeparator = BaseHelper.IsSeparator((char)i);
+            if (isSeparator)
+            {
+                separators.Add((char)i);
+            }
+
+            text[30] = (char)i;
+            Assert.Equal(isSeparator ? 30 : -1, new ReadOnlySpan<char>(text).IndexOfSeparator());
+        }
+
+        Assert.Equal(24, separators.Count);
+        foreach (var length in new[] { 15, 16, 17, 31, 32, 33, 47, 48, 49, 100 })
+        {
+            text = new char[length];
+            Array.Fill(text, filler);
+            Assert.Equal(-1, new ReadOnlySpan<char>(text).IndexOfSeparator());
+
+            // Filled from the end, so the first separator is always followed by others.
+            for (var i = length - 1; i >= 0; i--)
+            {
+                text[i] = separators[i % separators.Count];
+                Assert.Equal(i, new ReadOnlySpan<char>(text).IndexOfSeparator());
+            }
+        }
+    }
+
     [Fact]
     public void CountDecimalCharsMatchesFormattingAtEveryDigitAndBitBoundary()
     {

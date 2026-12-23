@@ -284,8 +284,16 @@ public static class BaseHelper
     /// </returns>
     public static int IndexOfSeparator(this ReadOnlySpan<char> span)
     {
+        const int HeadLength = 16;
+
         for (var i = 0; i < span.Length; i++)
         {
+            if (i == HeadLength && span.Length >= HeadLength * 2)
+            {// Separators usually appear earlier, where this loop is faster than a vectorized search.
+                var index = span.Slice(HeadLength).IndexOfAny(SeparatorSearch.Values);
+                return index < 0 ? -1 : HeadLength + index;
+            }
+
             if (IsSeparator(span[i]))
             {
                 return i;
@@ -293,6 +301,12 @@ public static class BaseHelper
         }
 
         return -1;
+    }
+
+    private static class SeparatorSearch
+    {// Created on first use. The characters must match IsSeparator.
+        internal static readonly SearchValues<char> Values = SearchValues.Create(
+            "\t\n\v\f\r ,;\u0085\u00A0\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u3000");
     }
 
     /// <summary>
@@ -785,9 +799,9 @@ public static class BaseHelper
             return text;
         }
 
-        return dense ?
-            string.Create(text.Length + extra, text, static (destination, source) => CopyLfToCrLfDense(source, destination)) :
-            string.Create(text.Length + extra, text, static (destination, source) => CopyLfToCrLfSparse(source, destination));
+        return dense
+            ? string.Create(text.Length + extra, text, static (destination, source) => CopyLfToCrLfDense(source, destination))
+            : string.Create(text.Length + extra, text, static (destination, source) => CopyLfToCrLfSparse(source, destination));
     }
 
     /// <summary>
@@ -817,7 +831,7 @@ public static class BaseHelper
     /// <param name="written">A reference to the count of characters written so far. This value is incremented by the length of <paramref name="span"/> if the append succeeds.</param>
     /// <param name="span">The span of characters to append.</param>
     /// <returns><see langword="true"/> if the characters were appended; <see langword="false"/> if there was not enough space.</returns>
-    public static bool TryAppend(scoped ref Span<char> destination, ref int written, ReadOnlySpan<char> span)
+    public static bool TryAppend(scoped ref Span<char> destination, ref int written, scoped ReadOnlySpan<char> span)
     {
         if (destination.Length < span.Length)
         {

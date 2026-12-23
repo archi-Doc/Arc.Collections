@@ -66,6 +66,10 @@ public class UnorderedMapSlim<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVa
         public readonly bool IsInUse() => this.next >= -1;
     }
 
+    // EqualityComparer<TKey>.Default for reference-type keys, which shared generic code would otherwise look up on every call.
+    // Null for value-type keys: the JIT devirtualizes and inlines the static property instead (see KeysEqual).
+    private readonly EqualityComparer<TKey>? _defaultComparer = typeof(TKey).IsValueType ? null : EqualityComparer<TKey>.Default;
+
     private int[] _buckets;
     private Node[] _nodes;
 
@@ -128,7 +132,10 @@ public class UnorderedMapSlim<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVa
             return value;
         }
 
-        set => this.TryInsert(key, value, true);
+        set
+        {
+            this.TryInsert(key, value, true);
+        }
     }
 
     /// <summary>
@@ -248,7 +255,6 @@ public class UnorderedMapSlim<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVa
         }
 
         var nodes = this._nodes;
-        var comparer = EqualityComparer<TKey>.Default;
         var hashCode = GetHashCode(key);
         ref var bucket = ref this.GetBucket(hashCode);
         var index = bucket - 1;
@@ -256,7 +262,7 @@ public class UnorderedMapSlim<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVa
         {
             ref var existing = ref nodes[index];
             if (existing.hashCode == hashCode &&
-                comparer.Equals(existing.key, key))
+                this.KeysEqual(existing.key, key))
             {
                 exists = true;
                 return ref existing.value;
@@ -319,7 +325,6 @@ public class UnorderedMapSlim<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVa
             ThrowKeyNull();
         }
 
-        var comparer = EqualityComparer<TKey>.Default;
         var hashCode = GetHashCode(key);
         ref var bucket = ref this.GetBucket(hashCode);
         var nodes = this._nodes;
@@ -329,7 +334,7 @@ public class UnorderedMapSlim<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVa
         {
             ref var node = ref nodes[index];
             if (node.hashCode == hashCode &&
-                comparer.Equals(node.key, key))
+                this.KeysEqual(node.key, key))
             {
                 if (previous < 0)
                 {
@@ -498,13 +503,12 @@ public class UnorderedMapSlim<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVa
 
         var hashCode = GetHashCode(key);
         var nodes = this._nodes;
-        var comparer = EqualityComparer<TKey>.Default;
         var index = this.GetBucket(hashCode) - 1;
         while ((uint)index < (uint)nodes.Length)
         {
             ref var node = ref nodes[index];
             if (node.hashCode == hashCode &&
-                comparer.Equals(node.key, key))
+                this.KeysEqual(node.key, key))
             {
                 return ref node.value;
             }
@@ -523,7 +527,6 @@ public class UnorderedMapSlim<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVa
         }
 
         var nodes = this._nodes;
-        var comparer = EqualityComparer<TKey>.Default;
         var hashCode = GetHashCode(key);
         ref var bucket = ref this.GetBucket(hashCode);
         var index = bucket - 1;
@@ -531,7 +534,7 @@ public class UnorderedMapSlim<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVa
         {
             ref var existing = ref nodes[index];
             if (existing.hashCode == hashCode &&
-                comparer.Equals(existing.key, key))
+                this.KeysEqual(existing.key, key))
             {
                 if (overwrite)
                 {
@@ -616,6 +619,15 @@ public class UnorderedMapSlim<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVa
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static uint GetHashCode(TKey key)
         => unchecked((uint)key.GetHashCode());
+
+    /// <summary>
+    /// Compares keys with <see cref="EqualityComparer{T}.Default"/>, avoiding its lookup in shared generic code.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool KeysEqual(TKey x, TKey y)
+        => typeof(TKey).IsValueType
+            ? EqualityComparer<TKey>.Default.Equals(x, y)
+            : this._defaultComparer!.Equals(x, y);
 
     [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]

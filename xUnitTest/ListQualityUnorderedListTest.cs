@@ -89,6 +89,46 @@ public class ListQualityUnorderedListTest
         list.ToArray().Is(Enumerable.Range(1, 15));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(10)]
+    [InlineData(100)]
+    public void ReadOnlyCollectionsAreAddedWithoutRepeatedGrowth(int count)
+    {
+        // Queue<T> knows its count but does not support the bulk copy of ICollection<T>.
+        var expected = Enumerable.Range(0, count).ToArray();
+        var queue = new Queue<int>(expected);
+
+        var list = new UnorderedList<int>(queue);
+        Assert.Equal(expected, list.ToArray());
+
+        var extended = new UnorderedList<int>(new[] { -3, -2, -1 });
+        extended.AddRange(queue);
+        Assert.Equal([-3, -2, -1, .. expected], extended.ToArray());
+
+        if (count >= 10)
+        {
+            Assert.Equal(count, list.Capacity);
+            Assert.Equal(count + 3, extended.Capacity);
+        }
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    [InlineData(3)]
+    [InlineData(1000)]
+    public void InaccurateReadOnlyCollectionCountOnlyAffectsCapacity(int reportedCount)
+    {
+        var source = new MisreportingCollection(reportedCount);
+        var list = new UnorderedList<int>(source);
+        Assert.Equal(MisreportingCollection.Items, list.ToArray());
+
+        list.AddRange(source);
+        Assert.Equal([.. MisreportingCollection.Items, .. MisreportingCollection.Items], list.ToArray());
+    }
+
     [Fact]
     public void AddRangeInvalidatesEnumeratorsWhenElementsAreAdded()
     {
@@ -327,6 +367,17 @@ public class ListQualityUnorderedListTest
         ordered.Add(0);
         ordered.Contains(5);
         return sum;
+    }
+
+    private sealed class MisreportingCollection(int count) : IReadOnlyCollection<int>
+    {
+        public static readonly int[] Items = Enumerable.Range(0, 20).ToArray();
+
+        public int Count => count;
+
+        public IEnumerator<int> GetEnumerator() => ((IEnumerable<int>)Items).GetEnumerator();
+
+        IEnumerator IEnumerable.GetEnumerator() => this.GetEnumerator();
     }
 
     private sealed class FailingCopyCollection : List<string>, ICollection<string>

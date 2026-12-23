@@ -45,12 +45,12 @@ public ref struct SequenceBuilder<T>
 
     private readonly byte clearArrayMode;
     private T[]? currentArray;
-    private int currentIndex;
+    private int currentIndex; // The number of elements in the current array.
 
     private PooledSequenceSegment? firstSegment;
     private PooledSequenceSegment? lastSegment;
 
-    private long length;
+    private long committedLength; // The number of elements in the segments, excluding the current array.
     private int nextChunkCapacity;
     private bool isFinalized;
     private ReadOnlySequence<T> sequence;
@@ -81,7 +81,7 @@ public ref struct SequenceBuilder<T>
         this.firstSegment = null;
         this.lastSegment = null;
 
-        this.length = 0;
+        this.committedLength = 0;
         this.nextChunkCapacity = initialCapacity;
         this.isFinalized = false;
         this.sequence = ReadOnlySequence<T>.Empty;
@@ -106,7 +106,7 @@ public ref struct SequenceBuilder<T>
     /// <summary>
     /// Gets the number of elements written to the builder.
     /// </summary>
-    public long Length => this.length;
+    public readonly long Length => this.isFinalized ? this.sequence.Length : this.committedLength + this.currentIndex;
 
     /// <summary>
     /// Appends a single value to the sequence under construction.
@@ -116,28 +116,18 @@ public ref struct SequenceBuilder<T>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Add(T value)
     {
-        if (this.isFinalized)
-        {
-            ThrowAlreadyFinalized();
-        }
-
         var array = this.currentArray;
-        if (array is null)
+        var index = this.currentIndex;
+
+        // Common fast path: the current chunk has room. A finalized builder never has any (see ToReadOnlySequence).
+        if (array is not null && (uint)index < (uint)array.Length)
         {
-            array = this.RentChunk();
-            this.currentArray = array;
+            this.currentIndex = index + 1;
+            array[index] = value;
+            return;
         }
 
-        if ((uint)this.currentIndex >= (uint)array.Length)
-        {
-            this.CommitCurrentChunk();
-
-            array = this.RentChunk();
-            this.currentArray = array;
-        }
-
-        array[this.currentIndex++] = value;
-        this.length++;
+        this.AddSlow(value);
     }
 
     /// <summary>
@@ -146,7 +136,7 @@ public ref struct SequenceBuilder<T>
     /// <param name="values">The values to append.</param>
     /// <remarks>Large ranges use larger chunks, up to <see cref="MaxChunkCapacity"/>, to reduce pool traffic.</remarks>
     /// <exception cref="InvalidOperationException">The builder has been finalized or disposed.</exception>
-    public void AddRange(ReadOnlySpan<T> values)
+    public void AddRange(scoped ReadOnlySpan<T> values)
     {
         if (this.isFinalized)
         {
@@ -174,7 +164,6 @@ public ref struct SequenceBuilder<T>
             values.Slice(0, copyLength).CopyTo(destination);
 
             this.currentIndex += copyLength;
-            this.length += copyLength;
             values = values.Slice(copyLength);
         }
     }
@@ -196,9 +185,10 @@ public ref struct SequenceBuilder<T>
             return this.sequence;
         }
 
+        var length = this.Length;
         this.isFinalized = true;
 
-        if (this.length == 0)
+        if (length == 0)
         {
             this.sequence = ReadOnlySequence<T>.Empty;
             return this.sequence;
@@ -210,6 +200,9 @@ public ref struct SequenceBuilder<T>
         {
             var array = this.currentArray!;
             this.sequence = new ReadOnlySequence<T>(array.AsMemory(0, this.currentIndex));
+
+            // The array is kept for Dispose. Marking it as full makes Add take the slow path, which rejects the addition.
+            this.currentIndex = array.Length;
             return this.sequence;
         }
 
@@ -267,7 +260,7 @@ public ref struct SequenceBuilder<T>
         this.currentIndex = 0;
         this.firstSegment = null;
         this.lastSegment = null;
-        this.length = 0;
+        this.committedLength = 0;
         this.sequence = ReadOnlySequence<T>.Empty;
         this.isFinalized = true;
     }
@@ -286,6 +279,26 @@ public ref struct SequenceBuilder<T>
     [DoesNotReturn]
     private static void ThrowAlreadyFinalized()
         => throw new InvalidOperationException("The sequence has already been finalized.");
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AddSlow(T value)
+    {
+        if (this.isFinalized)
+        {
+            ThrowAlreadyFinalized();
+        }
+
+        if (this.currentArray is not null)
+        {
+            this.CommitCurrentChunk();
+        }
+
+        var array = this.RentChunk();
+        array[0] = value;
+
+        this.currentArray = array;
+        this.currentIndex = 1;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private T[] RentChunk(int minimumCapacity = 0)
@@ -317,10 +330,8 @@ public ref struct SequenceBuilder<T>
         var written = this.currentIndex;
         Debug.Assert(array is not null && written > 0, "The current chunk must contain at least one element.");
 
-        var runningIndex = this.length - written;
-
         var segment = SegmentPool.Rent();
-        segment.Initialize(array, written, runningIndex);
+        segment.Initialize(array, written, this.committedLength);
 
         if (this.firstSegment is null)
         {
@@ -333,6 +344,7 @@ public ref struct SequenceBuilder<T>
 
         this.lastSegment = segment;
 
+        this.committedLength += written;
         this.currentArray = null;
         this.currentIndex = 0;
     }
