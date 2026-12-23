@@ -740,6 +740,13 @@ public class UnorderedLinkedList<T> : ICollection<T>, IReadOnlyCollection<T>, IC
             return;
         }
 
+        if (ReferenceEquals(node, head.previous))
+        {// The list is circular, so moving the last node to the start only rotates the head.
+            this.head = node;
+            this.version++;
+            return;
+        }
+
         node.next!.previous = node.previous;
         node.previous!.next = node.next;
         node.next = head;
@@ -765,14 +772,15 @@ public class UnorderedLinkedList<T> : ICollection<T>, IReadOnlyCollection<T>, IC
             return;
         }
 
-        node.next!.previous = node.previous;
-        node.previous!.next = node.next;
         if (ReferenceEquals(node, head))
-        {
-            head = node.next!;
-            this.head = head;
+        {// The list is circular, so moving the first node to the end only rotates the head.
+            this.head = node.next;
+            this.version++;
+            return;
         }
 
+        node.next!.previous = node.previous;
+        node.previous!.next = node.next;
         node.next = head;
         node.previous = head.previous;
         head.previous!.next = node;

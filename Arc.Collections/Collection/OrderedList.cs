@@ -364,6 +364,17 @@ public class OrderedList<T> : UnorderedList<T>, IList<T>, IReadOnlyList<T>
                 return;
             }
 
+            if (order == AppendedOrder.Unsorted && EqualMeansIdentical && this.comparerIsDefault)
+            {// Equal elements are indistinguishable, so an unstable sort in place gives the same result as a stable one.
+                items.AsSpan(start, count).Sort();
+                if (start == 0 || CompareDefault(items[start - 1], items[start]) <= 0)
+                {
+                    return;
+                }
+
+                order = AppendedOrder.Sorted;
+            }
+
             pooled = ArrayPool<SortEntry>.Shared.Rent(count);
             var buffer = pooled.AsSpan(0, count);
             for (var i = 0; i < buffer.Length; i++)
@@ -480,7 +491,8 @@ public class OrderedList<T> : UnorderedList<T>, IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Sorts the batch stably; the comparer's exception is rethrown unwrapped.
+    /// Sorts the batch stably; the comparer's exception is rethrown unwrapped,
+    /// except <see cref="IndexOutOfRangeException"/>, which the sort reports as <see cref="ArgumentException"/>.
     /// </summary>
     private void SortStable(Span<SortEntry> buffer)
     {
@@ -500,6 +512,16 @@ public class OrderedList<T> : UnorderedList<T>, IList<T>, IReadOnlyList<T>
             ExceptionDispatchInfo.Throw(e.InnerException);
         }
     }
+
+    // Integers that compare equal have the same bits. This does not hold for types such as
+    // double (-0.0 and 0.0) or DateTime (Kind). The JIT evaluates this as a constant.
+    private static bool EqualMeansIdentical
+        => typeof(T) == typeof(int) || typeof(T) == typeof(uint) ||
+        typeof(T) == typeof(long) || typeof(T) == typeof(ulong) ||
+        typeof(T) == typeof(short) || typeof(T) == typeof(ushort) ||
+        typeof(T) == typeof(byte) || typeof(T) == typeof(sbyte) ||
+        typeof(T) == typeof(char) ||
+        typeof(T) == typeof(Int128) || typeof(T) == typeof(UInt128);
 
     // How the elements appended at the end of the list relate to the sort order.
     private enum AppendedOrder
