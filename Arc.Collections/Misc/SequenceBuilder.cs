@@ -50,7 +50,7 @@ public ref struct SequenceBuilder<T>
     private PooledSequenceSegment? firstSegment;
     private PooledSequenceSegment? lastSegment;
 
-    private long committedLength; // The number of elements in the segments, excluding the current array.
+    private long committedLength; // The number of elements in the segments, excluding the current array. The total length once finalized.
     private int nextChunkCapacity;
     private bool isFinalized;
     private ReadOnlySequence<T> sequence;
@@ -63,7 +63,7 @@ public ref struct SequenceBuilder<T>
     /// and less than or equal to <see cref="MaxChunkCapacity"/>.
     /// </param>
     /// <param name="clearArrayOnReturn">
-    /// Controls whether rented arrays are cleared before they are returned to the pool.
+    /// Controls whether the written elements are cleared before the rented arrays are returned to the pool.
     /// If <see langword="null"/>, the value is inferred from
     /// <see cref="RuntimeHelpers.IsReferenceOrContainsReferences{T}"/>.
     /// </param>
@@ -106,7 +106,7 @@ public ref struct SequenceBuilder<T>
     /// <summary>
     /// Gets the number of elements written to the builder.
     /// </summary>
-    public readonly long Length => this.isFinalized ? this.sequence.Length : this.committedLength + this.currentIndex;
+    public readonly long Length => this.isFinalized ? this.committedLength : this.committedLength + this.currentIndex;
 
     /// <summary>
     /// Appends a single value to the sequence under construction.
@@ -138,34 +138,19 @@ public ref struct SequenceBuilder<T>
     /// <exception cref="InvalidOperationException">The builder has been finalized or disposed.</exception>
     public void AddRange(scoped ReadOnlySpan<T> values)
     {
-        if (this.isFinalized)
+        var array = this.currentArray;
+        var index = this.currentIndex;
+
+        // Common fast path: the range is not empty (0 - 1 wraps around) and fits in the current chunk.
+        // A finalized builder never has any room (see ToReadOnlySequence).
+        if (array is not null && (uint)(values.Length - 1) < (uint)(array.Length - index))
         {
-            ThrowAlreadyFinalized();
+            values.CopyTo(array.AsSpan(index));
+            this.currentIndex = index + values.Length;
+            return;
         }
 
-        while (!values.IsEmpty)
-        {
-            var array = this.currentArray;
-            if (array is null)
-            {
-                array = this.RentChunk(values.Length);
-                this.currentArray = array;
-            }
-
-            if ((uint)this.currentIndex >= (uint)array.Length)
-            {
-                this.CommitCurrentChunk();
-                continue;
-            }
-
-            var destination = array.AsSpan(this.currentIndex);
-            var copyLength = Math.Min(destination.Length, values.Length);
-
-            values.Slice(0, copyLength).CopyTo(destination);
-
-            this.currentIndex += copyLength;
-            values = values.Slice(copyLength);
-        }
+        this.AddRangeSlow(values);
     }
 
     /// <summary>
@@ -200,8 +185,9 @@ public ref struct SequenceBuilder<T>
         {
             var array = this.currentArray!;
             this.sequence = new ReadOnlySequence<T>(array.AsMemory(0, this.currentIndex));
+            this.committedLength = length;
 
-            // The array is kept for Dispose. Marking it as full makes Add take the slow path, which rejects the addition.
+            // The array is kept for Dispose. Marking it as full makes Add and AddRange take the slow path, which rejects the addition.
             this.currentIndex = array.Length;
             return this.sequence;
         }
@@ -228,7 +214,7 @@ public ref struct SequenceBuilder<T>
     /// </remarks>
     public void Dispose()
     {
-        var clearArrayOnReturn = this.clearArrayMode switch
+        var clearElements = this.clearArrayMode switch
         {
             ClearArrayEnabled => true,
             ClearArrayDisabled => false,
@@ -238,7 +224,8 @@ public ref struct SequenceBuilder<T>
         var array = this.currentArray;
         if (array is not null)
         {
-            ArrayPool<T>.Shared.Return(array, clearArrayOnReturn);
+            // A finalized builder with a current array holds the whole sequence in it.
+            ReturnArray(array, this.isFinalized ? (int)this.committedLength : this.currentIndex, clearElements);
             this.currentArray = null;
         }
 
@@ -246,12 +233,7 @@ public ref struct SequenceBuilder<T>
         while (segment is not null)
         {
             var next = segment.GetNextSegment();
-            var segmentArray = segment.Array;
-            if (segmentArray is not null)
-            {
-                ArrayPool<T>.Shared.Return(segmentArray, clearArrayOnReturn);
-            }
-
+            ReturnArray(segment.Array!, segment.Memory.Length, clearElements);
             segment.ResetForPool();
             SegmentPool.Return(segment);
             segment = next;
@@ -276,6 +258,16 @@ public ref struct SequenceBuilder<T>
         return currentCapacity * 2;
     }
 
+    private static void ReturnArray(T[] array, int writtenLength, bool clearElements)
+    {
+        if (clearElements)
+        {// The rest of the array was never written, so there is no need to clear the whole array.
+            Array.Clear(array, 0, writtenLength);
+        }
+
+        ArrayPool<T>.Shared.Return(array);
+    }
+
     [DoesNotReturn]
     private static void ThrowAlreadyFinalized()
         => throw new InvalidOperationException("The sequence has already been finalized.");
@@ -298,6 +290,39 @@ public ref struct SequenceBuilder<T>
 
         this.currentArray = array;
         this.currentIndex = 1;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AddRangeSlow(scoped ReadOnlySpan<T> values)
+    {
+        if (this.isFinalized)
+        {
+            ThrowAlreadyFinalized();
+        }
+
+        while (!values.IsEmpty)
+        {
+            var array = this.currentArray;
+            if (array is null)
+            {
+                array = this.RentChunk(values.Length);
+                this.currentArray = array;
+            }
+
+            if ((uint)this.currentIndex >= (uint)array.Length)
+            {
+                this.CommitCurrentChunk();
+                continue;
+            }
+
+            var destination = array.AsSpan(this.currentIndex);
+            var copyLength = Math.Min(destination.Length, values.Length);
+
+            values.Slice(0, copyLength).CopyTo(destination);
+
+            this.currentIndex += copyLength;
+            values = values.Slice(copyLength);
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

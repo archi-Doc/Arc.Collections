@@ -723,13 +723,26 @@ public class OrderedList<T> : UnorderedList<T>, IList<T>, IReadOnlyList<T>
     private static int FirstIndex<TCompare>(T[] items, int size, TCompare compare)
         where TCompare : struct, IValueCompare
     {
-        var lo = LowerBound(items, 0, size, compare);
-        if (lo < size && compare.CompareValueTo(items[lo]) == 0)
+        ref var first = ref ValidateRangeAndGetReference(items, 0, size);
+        var lo = 0;
+        var hi = size;
+        var found = false; // Whether the element at hi is equal to the value; this saves a final comparison.
+        while (lo < hi)
         {
-            return lo;
+            var mid = (int)(((uint)lo + (uint)hi) >> 1);
+            var cmp = compare.CompareValueTo(Unsafe.Add(ref first, mid));
+            if (cmp > 0)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid;
+                found = cmp == 0;
+            }
         }
 
-        return ~lo;
+        return found ? lo : ~lo;
     }
 
     /// <summary>Returns the index of the first element equal to the value, or the bitwise complement of the insertion index.</summary>

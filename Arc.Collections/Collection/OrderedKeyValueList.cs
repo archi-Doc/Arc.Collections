@@ -962,13 +962,26 @@ public class OrderedKeyValueList<TKey, TValue> :
     private static int FirstIndex<TCompare>(TKey[] keys, int size, TCompare compare)
         where TCompare : struct, IKeyCompare
     {
-        var lo = LowerBound(keys, 0, size, compare);
-        if (lo < size && compare.CompareKeyTo(keys[lo]) == 0)
+        ref var first = ref ValidateRangeAndGetReference(keys, 0, size);
+        var lo = 0;
+        var hi = size;
+        var found = false; // Whether the key at hi is equal to the search key; this saves a final comparison.
+        while (lo < hi)
         {
-            return lo;
+            var mid = (int)(((uint)lo + (uint)hi) >> 1);
+            var cmp = compare.CompareKeyTo(Unsafe.Add(ref first, mid));
+            if (cmp > 0)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid;
+                found = cmp == 0;
+            }
         }
 
-        return ~lo;
+        return found ? lo : ~lo;
     }
 
     /// <summary>Returns the index of the first entry equal to the key, or the bitwise complement of the insertion index.</summary>
@@ -1078,6 +1091,18 @@ public class OrderedKeyValueList<TKey, TValue> :
     [DoesNotReturn]
     private static void ThrowArgumentNullKey()
         => throw new ArgumentNullException("key");
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowVersionMismatch()
+        => throw new InvalidOperationException(
+            "Collection was modified after the enumerator was instantiated.");
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowInvalidEnumeratorState()
+        => throw new InvalidOperationException(
+            "Enumeration has either not started or has already finished.");
 
     [DoesNotReturn]
     private static void ThrowInvalidRange()
@@ -1285,7 +1310,7 @@ public class OrderedKeyValueList<TKey, TValue> :
             var list = this.list;
             if (this.version != list.version)
             {
-                throw new InvalidOperationException();
+                ThrowVersionMismatch();
             }
 
             var index = this.index;
@@ -1317,7 +1342,7 @@ public class OrderedKeyValueList<TKey, TValue> :
         {
             if (this.version != this.list.version)
             {
-                throw new InvalidOperationException();
+                ThrowVersionMismatch();
             }
 
             this.index = 0;
@@ -1330,7 +1355,7 @@ public class OrderedKeyValueList<TKey, TValue> :
         {
             if (this.index == 0 || this.index == this.list.size + 1)
             {
-                throw new InvalidOperationException();
+                ThrowInvalidEnumeratorState();
             }
         }
     }
@@ -1356,7 +1381,7 @@ public class OrderedKeyValueList<TKey, TValue> :
             {
                 if (this.index == 0 || this.index == this.list.size + 1)
                 {
-                    throw new InvalidOperationException();
+                    ThrowInvalidEnumeratorState();
                 }
 
                 return this.currentKey;
@@ -1367,7 +1392,7 @@ public class OrderedKeyValueList<TKey, TValue> :
         {
             if (this.version != this.list.version)
             {
-                throw new InvalidOperationException();
+                ThrowVersionMismatch();
             }
 
             if ((uint)this.index < (uint)this.list.size)
@@ -1391,7 +1416,7 @@ public class OrderedKeyValueList<TKey, TValue> :
         {
             if (this.version != this.list.version)
             {
-                throw new InvalidOperationException();
+                ThrowVersionMismatch();
             }
 
             this.index = 0;
@@ -1420,7 +1445,7 @@ public class OrderedKeyValueList<TKey, TValue> :
             {
                 if (this.index == 0 || this.index == this.list.size + 1)
                 {
-                    throw new InvalidOperationException();
+                    ThrowInvalidEnumeratorState();
                 }
 
                 return this.currentValue;
@@ -1431,7 +1456,7 @@ public class OrderedKeyValueList<TKey, TValue> :
         {
             if (this.version != this.list.version)
             {
-                throw new InvalidOperationException();
+                ThrowVersionMismatch();
             }
 
             if ((uint)this.index < (uint)this.list.size)
@@ -1455,7 +1480,7 @@ public class OrderedKeyValueList<TKey, TValue> :
         {
             if (this.version != this.list.version)
             {
-                throw new InvalidOperationException();
+                ThrowVersionMismatch();
             }
 
             this.index = 0;

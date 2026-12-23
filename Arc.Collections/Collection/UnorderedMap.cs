@@ -1724,13 +1724,15 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
         var newSize = oldSize << 1;
         var newMask = newSize - 1;
 
-        var newBuckets = new int[newSize];
-        Array.Fill(newBuckets, -1);
-
         var count = this.nodeCount;
         var newNodes = new Node[newSize];
 
         Array.Copy(this.nodes, newNodes, count);
+
+        // Fill the buckets after copying the nodes. The vectorized fill leaves the upper halves of the AVX registers dirty,
+        // which slows down the SSE instructions the runtime uses to copy nodes containing references.
+        var newBuckets = new int[newSize];
+        Array.Fill(newBuckets, -1);
 
         for (var i = 0; i < count; i++)
         {

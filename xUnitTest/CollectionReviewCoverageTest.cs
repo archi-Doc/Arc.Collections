@@ -53,6 +53,48 @@ public class CollectionReviewCoverageTest
         Assert.Equal("two", copy[new ObjectKey(2)]);
     }
 
+    [Fact]
+    public void EnumeratorsExplainInvalidUse()
+    {
+        var list = new OrderedKeyValueList<int, string>();
+        CheckState(list);
+        CheckState(list.Keys);
+        CheckState(list.Values);
+        CheckState(new Utf8UnorderedMap<int>());
+        CheckState(new Utf16UnorderedMap<int>());
+        CheckState(new UnorderedMap<int, int>());
+        CheckState(new UnorderedMapSlim<int, int>());
+        CheckState(new UnorderedSet<int>());
+        CheckState(new UnorderedList<int>());
+        CheckState(new UnorderedLinkedList<int>());
+        CheckState(new OrderedMap<int, int>());
+        CheckState(new OrderedMultiMap<int, int>());
+
+        CheckVersion(list, () => list.Add(1, "one"));
+        CheckVersion(list.Keys, () => list.Add(2, "two"));
+        CheckVersion(list.Values, () => list.Add(3, "three"));
+
+        static void CheckState(IEnumerable collection)
+        {
+            var enumerator = collection.GetEnumerator();
+            var exception = Assert.Throws<InvalidOperationException>(() => enumerator.Current);
+            Assert.Contains("not started", exception.Message);
+            Assert.False(enumerator.MoveNext());
+            exception = Assert.Throws<InvalidOperationException>(() => enumerator.Current);
+            Assert.Contains("already finished", exception.Message);
+        }
+
+        static void CheckVersion(IEnumerable collection, Action modify)
+        {
+            var enumerator = collection.GetEnumerator();
+            modify();
+            var exception = Assert.Throws<InvalidOperationException>(() => enumerator.MoveNext());
+            Assert.Contains("modified", exception.Message);
+            exception = Assert.Throws<InvalidOperationException>(enumerator.Reset);
+            Assert.Contains("modified", exception.Message);
+        }
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(5)]

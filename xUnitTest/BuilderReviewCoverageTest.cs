@@ -179,6 +179,86 @@ public class BuilderReviewCoverageTest
     }
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(15)]
+    [InlineData(16)]
+    [InlineData(17)]
+    [InlineData((3 * SequenceBuilder<int>.MaxChunkCapacity) + 1)]
+    public void SequenceBuilderAppendsRangesFromEveryChunkState(int length)
+    {
+        // The current chunk is missing, partially filled, or full when the range is appended.
+        var range = Enumerable.Range(1000, length).ToArray();
+        foreach (var prefixLength in new[] { 0, 1, 15, 16 })
+        {
+            var prefix = Enumerable.Range(1, prefixLength).ToArray();
+            var builder = new SequenceBuilder<int>(16);
+            try
+            {
+                foreach (var x in prefix)
+                {
+                    builder.Add(x);
+                }
+
+                builder.AddRange(range);
+                Assert.Equal(prefixLength + length, builder.Length);
+                builder.Add(-1);
+                builder.AddRange([]);
+                Assert.Equal(prefixLength + length + 1, builder.Length);
+                Assert.Equal([.. prefix, .. range, -1], builder.ToReadOnlySequence().ToArray());
+                Assert.Equal(prefixLength + length + 1, builder.Length);
+            }
+            finally
+            {
+                builder.Dispose();
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(1, false)] // One chunk with room left.
+    [InlineData(1, true)]
+    [InlineData(16, false)] // One full chunk.
+    [InlineData(16, true)]
+    [InlineData(100, false)] // Two full chunks and a partially filled one.
+    [InlineData(100, true)]
+    public void SequenceBuilderReleasesEveryWrittenReference(int count, bool finalize)
+    {
+        // No other code uses the pool of Marker arrays, so the builder rents the arrays returned here.
+        var pool = ArrayPool<Marker>.Shared;
+        var arrays = new[] { pool.Rent(16), pool.Rent(32), pool.Rent(64) };
+        foreach (var array in arrays)
+        {
+            pool.Return(array);
+        }
+
+        var markers = Enumerable.Range(0, count).Select(_ => new Marker()).ToArray();
+        var builder = new SequenceBuilder<Marker>(16);
+        try
+        {
+            foreach (var x in markers)
+            {
+                builder.Add(x);
+            }
+
+            if (finalize)
+            {
+                Assert.Equal(markers, builder.ToReadOnlySequence().ToArray());
+            }
+
+            Assert.SkipUnless(
+                markers.SequenceEqual(arrays.SelectMany(x => x).Where(x => x is not null)),
+                "The array pool was trimmed.");
+        }
+        finally
+        {
+            builder.Dispose();
+        }
+
+        Assert.All(arrays, array => Assert.All(array, Assert.Null));
+    }
+
+    [Theory]
     [InlineData(0)] // Nothing was written, so no chunk was rented.
     [InlineData(1)] // One chunk with room left.
     [InlineData(16)] // One full chunk.
@@ -277,5 +357,9 @@ public class BuilderReviewCoverageTest
         {
             return true;
         }
+    }
+
+    private sealed class Marker
+    {
     }
 }
