@@ -10,16 +10,31 @@ using System.Threading;
 namespace Arc.Collections;
 
 /// <summary>
-/// Provides a thread-safe, bounded first-in, first-out queue for multiple producers and consumers.
+/// A thread-safe first-in, first-out queue with a fixed capacity, for any number of producers and consumers. Comparable to a bounded
+/// <see cref="System.Collections.Concurrent.ConcurrentQueue{T}"/>.
 /// </summary>
-/// <typeparam name="T">The type of elements in the queue.</typeparam>
+/// <typeparam name="T">The type of elements in the queue. <see langword="null"/> is allowed.</typeparam>
 /// <remarks>
-/// The capacity is fixed at construction: it is rounded up to a power of two, between two and <see cref="MaximumCapacity"/>.
-/// <see cref="TryEnqueue(T)"/> returns <see langword="false"/> instead of growing or blocking when the queue is full.
-/// Concurrent operations may retry or wait; in particular, <see cref="TryDequeue(out T)"/> spins while a producer has
-/// reserved the head slot but not yet stored its element.
-/// <see cref="Count" /> is an estimate during concurrent access.
+/// <b>Use when:</b> Threads exchange items without allocation and a full queue should reject items instead of growing or blocking. There is no
+/// blocking or asynchronous wait; use <see cref="System.Threading.Channels.Channel{T}"/> for that.<br/>
+/// <b>Capacity:</b> Fixed at construction, rounded up to a power of two between 2 and <see cref="MaximumCapacity"/>.<br/>
+/// <b>Full or empty:</b> <see cref="TryEnqueue(T)"/> and <see cref="TryDequeue(out T)"/> return <see langword="false"/>. <see cref="TryEnqueue(T)"/>
+/// can also return <see langword="false"/> briefly while a concurrent dequeue finishes, so retry it if the item must not be lost.<br/>
+/// <b>Limits:</b> The queue cannot be enumerated, peeked, or cleared; dequeue until <see cref="TryDequeue(out T)"/> returns <see langword="false"/>.
+/// <see cref="Count"/> is an estimate during concurrent access.
 /// </remarks>
+/// <example>
+/// <code>
+/// var queue = new CircularQueue&lt;int&gt;(3);
+/// Console.WriteLine(queue.Capacity); // 4 (rounded up to a power of two)
+/// queue.TryEnqueue(1);
+/// queue.TryEnqueue(2);
+/// while (queue.TryDequeue(out var item))
+/// {
+///     Console.WriteLine(item); // 1, 2
+/// }
+/// </code>
+/// </example>
 public sealed class CircularQueue<T>
 {
     /// <summary>
@@ -31,9 +46,11 @@ public sealed class CircularQueue<T>
     private readonly int slotsMask;
     private PaddedHeadAndTail headAndTail;
 
-    /// <summary>Initializes a new instance of the <see cref="CircularQueue{T}"/> class.</summary>
-    /// <param name="capacity">The requested capacity, rounded up to a power of two
-    /// and clamped between 2 and <see cref="MaximumCapacity"/>. Values below 2, including negative values, select 2.</param>
+    /// <summary>
+    /// Initializes a new instance of the <see cref="CircularQueue{T}"/> class with the specified capacity. The storage is allocated immediately.
+    /// </summary>
+    /// <param name="capacity">The requested capacity, rounded up to a power of two and clamped between 2 and <see cref="MaximumCapacity"/>. Values
+    /// below 2, including negative values, select 2.</param>
     public CircularQueue(int capacity)
     {
         if (capacity < 2)
@@ -60,15 +77,18 @@ public sealed class CircularQueue<T>
         this.slotsMask = capacity - 1;
     }
 
-    /// <summary>Gets the number of elements this queue can store.</summary>
+    /// <summary>
+    /// Gets the number of elements the queue can hold: the requested capacity rounded up to a power of two.
+    /// </summary>
     public int Capacity => this.slotArray.Length;
 
     /// <summary>
-    /// Gets an approximate number of elements currently contained in the queue.
+    /// Gets the number of elements in the queue. The value is an estimate while other threads use the queue.
     /// </summary>
     /// <remarks>
-    /// The value is exact while no other thread is using the queue. During concurrent access it may be stale and
-    /// includes elements that are still being enqueued, but it always lies between 0 and <see cref="Capacity"/>.
+    /// During concurrent access the value may be stale and includes elements that are still being enqueued, but it always lies between 0 and
+    /// <see cref="Capacity"/>. Do not use it to decide whether <see cref="TryEnqueue(T)"/> or <see cref="TryDequeue(out T)"/> will succeed; check
+    /// their results instead.
     /// </remarks>
     public int Count
     {
@@ -88,13 +108,12 @@ public sealed class CircularQueue<T>
     }
 
     /// <summary>
-    /// Tries to remove and return the element at the head of the queue.
+    /// Attempts to remove the element at the head of the queue.
     /// </summary>
-    /// <param name="item">The dequeued item, if successful; otherwise, the default value of <typeparamref name="T"/>.</param>
-    /// <returns><see langword="true"/> if an item was dequeued; <see langword="false"/> if the queue is empty.</returns>
+    /// <param name="item">When this method returns, the removed element; otherwise, the default value.</param>
+    /// <returns><see langword="true"/> if an element was removed; <see langword="false"/> if the queue is empty.</returns>
     /// <remarks>
-    /// If a producer has reserved the head slot but not yet stored its element, this method spins until the element is published.
-    /// When <typeparamref name="T"/> is or contains a reference type, the slot is cleared so that the queue does not keep the item alive.
+    /// If a producer has reserved the head slot but not yet stored its element, this method spins until the element is available.
     /// </remarks>
     public bool TryDequeue([MaybeNullWhen(false)] out T item)
     {
@@ -145,13 +164,11 @@ public sealed class CircularQueue<T>
     }
 
     /// <summary>
-    /// Tries to add an element at the tail of the queue.
+    /// Attempts to add an element at the tail of the queue. Never blocks and never grows the queue.
     /// </summary>
-    /// <param name="item">The item to enqueue.</param>
-    /// <returns>
-    /// <see langword="true"/> if the item was successfully enqueued; otherwise, <see langword="false"/> (the queue is full,
-    /// or a concurrent dequeue of the target slot is still in flight).
-    /// </returns>
+    /// <param name="item">The element to add.</param>
+    /// <returns><see langword="true"/> if the element was added; <see langword="false"/> if the queue is full, or a concurrent dequeue of the target
+    /// slot has not finished yet.</returns>
     public bool TryEnqueue(T item)
     {
         var array = this.slotArray;

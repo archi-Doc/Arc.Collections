@@ -13,30 +13,45 @@ using System.Runtime.CompilerServices;
 namespace Arc.Collections;
 
 /// <summary>
-/// Builds strings using pooled character arrays.
+/// Builds a string in pooled character arrays, so that only the final string is allocated. A stack-only alternative to
+/// <see cref="System.Text.StringBuilder"/>.
 /// </summary>
 /// <remarks>
-/// Dispose the builder to return its resources, and do not copy it while it owns resources.
-/// <see cref="ToString" /> returns an independent string that remains valid after disposal.
-/// Overloads without a format provider format values with the invariant culture,
-/// and <c>AppendLine</c> appends a line feed (<c>'\n'</c>) only.
-/// If formatting a value throws, the exception propagates and the builder keeps its previous contents.
+/// <b>Use when:</b> A method builds a string from several parts. Declare the builder with <c>using</c> and call <see cref="ToString"/> at the
+/// end.<br/>
+/// <b>Values:</b> <c>Append</c> accepts characters, spans, strings, Boolean values, and any <see cref="ISpanFormattable"/> such as numbers and dates.
+/// Without a format provider, values are formatted with the invariant culture.<br/>
+/// <b>Line endings:</b> <c>AppendLine</c> appends <c>\n</c> on every platform.<br/>
+/// <b>Lifetime:</b> The string returned by <see cref="ToString"/> is independent and stays valid after <see cref="Clear"/> and
+/// <see cref="Dispose"/>.<br/>
+/// <b>Do not copy:</b> Pass the builder by <c>ref</c>; copies would return the same arrays twice.<br/>
+/// <b>Exceptions:</b> If formatting a value throws, the exception propagates and the builder keeps its previous contents.
 /// </remarks>
+/// <example>
+/// <code>
+/// using var builder = new PooledStringBuilder();
+/// builder.Append("Total: ");
+/// builder.Append(1234.5); // Invariant culture.
+/// builder.AppendLine();
+/// builder.Append(255, "X4", null);
+/// Console.WriteLine(builder.ToString()); // Total: 1234.5 / 00FF
+/// </code>
+/// </example>
 public ref struct PooledStringBuilder
 {
     /// <summary>
-    /// The default size, in characters, of the first rented chunk.
+    /// The minimum size, in characters, of the first chunk.
     /// </summary>
     public const int DefaultInitialCapacity = 512;
 
     /// <summary>
-    /// The maximum requested size, in characters, of a rented chunk.<br/>
-    /// A formatted value that does not fit in a chunk of this size is appended through its string representation.
+    /// The maximum size, in characters, that the builder requests for a chunk. A formatted value that does not fit in a chunk of this size is
+    /// appended through its string representation.
     /// </summary>
     public const int MaxChunkCapacity = 32 * 1024;
 
     /// <summary>
-    /// The maximum number of reusable segments retained in the segment pool.
+    /// The maximum number of internal segment objects retained for reuse.
     /// </summary>
     public const int SegmentPoolCapacity = 1024;
 
@@ -88,10 +103,10 @@ public ref struct PooledStringBuilder
     }
 
     /// <summary>
-    /// Appends the formatted representation of a value using the invariant culture.
+    /// Appends the text of a value, formatted with the invariant culture and without allocating an intermediate string.
     /// </summary>
-    /// <typeparam name="T">The type of value to append.</typeparam>
-    /// <param name="value">The value to format and append.</param>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="value">The value to append.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Append<T>(T value)
         where T : ISpanFormattable
@@ -100,16 +115,13 @@ public ref struct PooledStringBuilder
     }
 
     /// <summary>
-    /// Appends the formatted representation of a value using the specified format and format provider.
+    /// Appends the text of a value, formatted with the specified format and format provider.
     /// </summary>
-    /// <typeparam name="T">The type of value to append.</typeparam>
-    /// <param name="value">The value to format and append.</param>
-    /// <param name="format">The optional format string to apply during formatting.</param>
-    /// <param name="formatProvider">
-    /// The format provider that supplies culture-specific formatting information,
-    /// or <see langword="null"/> to use the default of <typeparamref name="T"/>
-    /// (the current culture for built-in numeric and date and time types).
-    /// </param>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="value">The value to append.</param>
+    /// <param name="format">The format string, or an empty span for the default format.</param>
+    /// <param name="formatProvider">The format provider. <see langword="null"/> selects the default of <typeparamref name="T"/>, which is the current
+    /// culture for built-in numbers and dates; pass <see cref="CultureInfo.InvariantCulture"/> for culture-independent output.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Append<T>(T value, scoped ReadOnlySpan<char> format, IFormatProvider? formatProvider)
         where T : ISpanFormattable
@@ -132,9 +144,9 @@ public ref struct PooledStringBuilder
     }
 
     /// <summary>
-    /// Appends a contiguous range of characters.
+    /// Appends characters or a string. They are copied, so the span can be stack-allocated and reused.
     /// </summary>
-    /// <param name="value">The characters to append.</param>
+    /// <param name="value">The characters to append. A <see langword="null"/> string appends nothing.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Append(scoped ReadOnlySpan<char> value)
     {
@@ -165,7 +177,7 @@ public ref struct PooledStringBuilder
     }
 
     /// <summary>
-    /// Appends the invariant string representation of a Boolean value.
+    /// Appends <c>True</c> or <c>False</c>.
     /// </summary>
     /// <param name="value">The Boolean value to append.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -173,14 +185,14 @@ public ref struct PooledStringBuilder
         => this.Append(value ? "True" : "False");
 
     /// <summary>
-    /// Appends a line feed character.
+    /// Appends a line feed (<c>\n</c>).
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AppendLine()
         => this.Append(BaseHelper.LfChar);
 
     /// <summary>
-    /// Appends a contiguous range of characters followed by a line feed character.
+    /// Appends characters or a string, followed by a line feed (<c>\n</c>).
     /// </summary>
     /// <param name="value">The characters to append.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -191,11 +203,10 @@ public ref struct PooledStringBuilder
     }
 
     /// <summary>
-    /// Appends the formatted representation of a value using the invariant culture,
-    /// followed by a line feed character.
+    /// Appends the text of a value, formatted with the invariant culture, followed by a line feed (<c>\n</c>).
     /// </summary>
-    /// <typeparam name="T">The type of value to append.</typeparam>
-    /// <param name="value">The value to format and append.</param>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="value">The value to append.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AppendLine<T>(T value)
         where T : ISpanFormattable
@@ -205,17 +216,13 @@ public ref struct PooledStringBuilder
     }
 
     /// <summary>
-    /// Appends the formatted representation of a value using the specified format
-    /// and format provider, followed by a line feed character.
+    /// Appends the text of a value, formatted with the specified format and format provider, followed by a line feed (<c>\n</c>).
     /// </summary>
-    /// <typeparam name="T">The type of value to append.</typeparam>
-    /// <param name="value">The value to format and append.</param>
-    /// <param name="format">The optional format string to apply during formatting.</param>
-    /// <param name="formatProvider">
-    /// The format provider that supplies culture-specific formatting information,
-    /// or <see langword="null"/> to use the default of <typeparamref name="T"/>
-    /// (the current culture for built-in numeric and date and time types).
-    /// </param>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="value">The value to append.</param>
+    /// <param name="format">The format string, or an empty span for the default format.</param>
+    /// <param name="formatProvider">The format provider. <see langword="null"/> selects the default of <typeparamref name="T"/>, which is the current
+    /// culture for built-in numbers and dates; pass <see cref="CultureInfo.InvariantCulture"/> for culture-independent output.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AppendLine<T>(T value, scoped ReadOnlySpan<char> format, IFormatProvider? formatProvider)
         where T : ISpanFormattable
@@ -225,11 +232,10 @@ public ref struct PooledStringBuilder
     }
 
     /// <summary>
-    /// Creates a string containing all characters written to this builder.
+    /// Creates a string with the contents of the builder. The builder is not changed, and more text can be appended.
     /// </summary>
-    /// <returns>
-    /// A string containing the builder's current contents, or <see cref="string.Empty"/> if the builder is empty.
-    /// </returns>
+    /// <returns>A new string, or <see cref="string.Empty"/> if the builder is empty. It stays valid after the builder is cleared or
+    /// disposed.</returns>
     public override readonly string ToString()
     {
         if (this.length == 0)
@@ -275,8 +281,7 @@ public ref struct PooledStringBuilder
     }
 
     /// <summary>
-    /// Removes all characters from this builder while retaining the current
-    /// character array for subsequent writes.
+    /// Removes all characters but keeps the current array, so that the builder can be used for another string.
     /// </summary>
     public void Clear()
     {
@@ -289,9 +294,12 @@ public ref struct PooledStringBuilder
     }
 
     /// <summary>
-    /// Returns all rented character arrays and segments to their pools and resets the builder.
+    /// Returns the pooled arrays and empties the builder.
     /// </summary>
-    /// <remarks>The builder can be reused after disposal, and calling this method more than once is safe.</remarks>
+    /// <remarks>
+    /// Strings created by <see cref="ToString"/> stay valid. The builder can be used again, in which case it must be disposed again. Calling this
+    /// method more than once is safe.
+    /// </remarks>
     public void Dispose()
     {
         if (this.currentArray is not null)
@@ -397,9 +405,8 @@ public ref struct PooledStringBuilder
     }
 
     /// <summary>
-    /// Ensures that the builder ends with a space unless it already ends with a space or line feed.
+    /// Appends a space, unless the builder is empty or already ends with a space or a line feed.
     /// </summary>
-    /// <remarks>An empty builder is unchanged.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void EnsureTrailingSpace()
     {
@@ -427,9 +434,9 @@ public ref struct PooledStringBuilder
     }
 
     /// <summary>
-    /// Ensures that the builder ends with a blank line represented by two consecutive line feed characters.
+    /// Appends line feeds as needed to end the text with a blank line (<c>\n\n</c>). An empty builder, or one that contains only a line feed, is not
+    /// changed.
     /// </summary>
-    /// <remarks>An empty builder or a single line feed is unchanged.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void EnsureTrailingBlankLine()
     {

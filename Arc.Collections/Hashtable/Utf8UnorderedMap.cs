@@ -16,22 +16,40 @@ namespace Arc.Collections;
 #pragma warning disable SA1642 // Constructor summary documentation should begin with standard text
 
 /// <summary>
-/// Stores values by ordinal UTF-8 key content with span-based lookup.
+/// A hash map with UTF-8 (byte array) keys and lookup by span without allocating a key. Comparable to a <c>Dictionary&lt;byte[], TValue&gt;</c> that
+/// compares keys by content.
 /// </summary>
 /// <typeparam name="TValue">The type of values in the map.</typeparam>
 /// <remarks>
-/// TryAdd preserves existing values; AddOrUpdate replaces them. Keys are compared without text validation or normalization.
-/// Members that take an array key throw <see cref="ArgumentNullException"/> for a <see langword="null"/> key. Array keys are retained and span keys are copied only on insertion; stored arrays, including enumerated keys, must not be modified.
-/// All access requires external synchronization when a writer is present.
-/// Enumeration order is unspecified, and enumeration does not detect modifications.
+/// <b>Use when:</b> Keys arrive as spans, for example slices of UTF-8 input, and one thread at a time uses the map. Use
+/// <see cref="Utf8Hashtable{TValue}"/> to share the table between threads.<br/>
+/// <b>Keys:</b> Every key-taking method accepts <c>byte[]</c> and <c>ReadOnlySpan&lt;byte&gt;</c> (including <c>"key"u8</c> literals); the indexer
+/// takes <c>byte[]</c>. Compared by content (ordinal), without validation, normalization, or case folding. A span key is copied only when an entry is
+/// added. A <c>byte[]</c> key is stored by reference: do not modify it afterward, including the arrays returned by enumeration and those passed to a
+/// value factory.<br/>
+/// <b>Existing keys:</b> <c>TryAdd</c> keeps the stored value and returns <see langword="false"/>; <c>AddOrUpdate</c> and the indexer setter replace
+/// it. There is no <c>Add</c> method. <c>GetValueRefOrAddDefault</c> reads and updates a value with a single lookup.<br/>
+/// <b>Enumeration:</b> In unspecified order, without allocation when <c>foreach</c> is used on the concrete type. Modifications are not detected; do
+/// not modify the map while enumerating.<br/>
+/// <b>Thread safety:</b> Concurrent reads are safe while no thread writes; otherwise, synchronize all access.
 /// </remarks>
+/// <example>
+/// <code>
+/// var map = new Utf8UnorderedMap&lt;int&gt;();
+/// map.AddOrUpdate("alice"u8, 1);
+/// map.GetValueRefOrAddDefault("alice"u8, out _)++; // One lookup.
+/// Console.WriteLine(map.TryAdd("alice"u8, 5)); // False: the value is kept.
+/// ReadOnlySpan&lt;byte&gt; input = "id=alice"u8;
+/// Console.WriteLine(map.TryGetValue(input.Slice(3), out var id) ? id : -1); // 2 (no key is allocated)
+/// </code>
+/// </example>
 public class Utf8UnorderedMap<TValue> : IEnumerable<KeyValuePair<byte[], TValue>>
 {
     private const int StartOfFreeList = -3;
     private const int MaximumCapacity = 1 << 30;
 
     /// <summary>
-    /// Represents a node in the map.
+    /// A slot of the internal storage. No member of the map returns it, so it is not needed to use the map.
     /// </summary>
     public struct Node
     {
@@ -47,7 +65,7 @@ public class Utf8UnorderedMap<TValue> : IEnumerable<KeyValuePair<byte[], TValue>
 #pragma warning restore SA1307 // Accessible fields should begin with upper-case letter
 
         /// <summary>
-        /// Gets the UTF-8 key stored in the node.
+        /// Gets the key stored in the node.
         /// </summary>
         public byte[] Key => this.key;
 
@@ -69,16 +87,14 @@ public class Utf8UnorderedMap<TValue> : IEnumerable<KeyValuePair<byte[], TValue>
     public int Count => this._count - this._freeCount;
 
     /// <summary>
-    /// Gets the number of allocated node slots. It doubles when an element is added while all slots are in use.
+    /// Gets the number of entries the map can hold before it grows. It doubles when an entry is added to a full map, and never shrinks.
     /// </summary>
     public int Capacity => this._nodes.Length;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="Utf8UnorderedMap{TValue}"/> class.
+    /// Initializes a new instance of the <see cref="Utf8UnorderedMap{TValue}"/> class that is empty.
     /// </summary>
-    /// <param name="minimumCapacity">
-    /// The minimum required capacity. It is rounded up to a power of two of at least <see cref="CollectionHelper.MinimumCapacity"/>.
-    /// </param>
+    /// <param name="minimumCapacity">The number of entries the map can hold before it grows, rounded up to a power of two (at least 8).</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="minimumCapacity"/> is greater than 2^30 (1,073,741,824).</exception>
     public Utf8UnorderedMap(uint minimumCapacity = 0)
     {
@@ -91,11 +107,12 @@ public class Utf8UnorderedMap<TValue> : IEnumerable<KeyValuePair<byte[], TValue>
     }
 
     /// <summary>
-    /// Gets or sets the value associated with the specified key.
+    /// Gets or sets the value associated with the specified key. The setter adds the key if it is missing, and otherwise replaces its value.
     /// </summary>
-    /// <param name="key">The key.</param>
+    /// <param name="key">The key. A new entry stores this array itself, so do not modify it afterward.</param>
     /// <returns>The value associated with <paramref name="key"/>.</returns>
-    /// <exception cref="KeyNotFoundException">The key does not exist (getter only).</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
+    /// <exception cref="KeyNotFoundException">The key does not exist (getter only). Use <c>TryGetValue</c> to test instead of throwing.</exception>
     public TValue this[byte[] key]
     {
         get
@@ -115,36 +132,38 @@ public class Utf8UnorderedMap<TValue> : IEnumerable<KeyValuePair<byte[], TValue>
     }
 
     /// <summary>
-    /// Adds or updates a key/value pair.
+    /// Adds an entry, or replaces the value if the key already exists.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <param name="value">The value.</param>
+    /// <param name="key">The key. A new entry stores this array itself, so do not modify it afterward.</param>
+    /// <param name="value">The value to store.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     public void AddOrUpdate(byte[] key, TValue value)
         => this.TryInsert(key, value, true);
 
     /// <summary>
-    /// Adds or updates a key/value pair.
+    /// Adds an entry, or replaces the value if the key already exists.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <param name="value">The value.</param>
+    /// <param name="key">The key. It is copied to a new array only when an entry is added.</param>
+    /// <param name="value">The value to store.</param>
     public void AddOrUpdate(ReadOnlySpan<byte> key, TValue value)
         => this.TryInsert(key, value, true);
 
     /// <summary>
-    /// Attempts to add a key/value pair without overwriting an existing value.
+    /// Adds an entry if the key does not already exist. An existing value is left unchanged.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <param name="value">The value.</param>
-    /// <returns><see langword="true"/> if the element was added; otherwise, <see langword="false"/>.</returns>
+    /// <param name="key">The key. A new entry stores this array itself, so do not modify it afterward.</param>
+    /// <param name="value">The value to store.</param>
+    /// <returns><see langword="true"/> if the entry was added; <see langword="false"/> if the key already exists.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     public bool TryAdd(byte[] key, TValue value)
         => this.TryInsert(key, value, false);
 
     /// <summary>
-    /// Attempts to add a key/value pair without overwriting an existing value.
+    /// Adds an entry if the key does not already exist. An existing value is left unchanged.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <param name="value">The value.</param>
-    /// <returns><see langword="true"/> if the element was added; otherwise, <see langword="false"/>.</returns>
+    /// <param name="key">The key. It is copied to a new array only when an entry is added.</param>
+    /// <param name="value">The value to store.</param>
+    /// <returns><see langword="true"/> if the entry was added; <see langword="false"/> if the key already exists.</returns>
     public bool TryAdd(ReadOnlySpan<byte> key, TValue value)
         => this.TryInsert(key, value, false);
 
@@ -171,6 +190,7 @@ public class Utf8UnorderedMap<TValue> : IEnumerable<KeyValuePair<byte[], TValue>
     /// </summary>
     /// <param name="key">The key.</param>
     /// <returns><see langword="true"/> if the key is found; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool ContainsKey(byte[] key)
         => this.TryGetValue(key, out _);
@@ -222,10 +242,11 @@ public class Utf8UnorderedMap<TValue> : IEnumerable<KeyValuePair<byte[], TValue>
     }
 
     /// <summary>
-    /// Removes the element with the specified key.
+    /// Removes the entry with the specified key.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <returns><see langword="true"/> if an element was removed; otherwise, <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> if an entry was removed; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     public bool Remove(byte[] key)
     {
         ArgumentNullException.ThrowIfNull(key);
@@ -233,10 +254,10 @@ public class Utf8UnorderedMap<TValue> : IEnumerable<KeyValuePair<byte[], TValue>
     }
 
     /// <summary>
-    /// Removes the element with the specified key.
+    /// Removes the entry with the specified key.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <returns><see langword="true"/> if an element was removed; otherwise, <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> if an entry was removed; otherwise, <see langword="false"/>.</returns>
     public bool Remove(ReadOnlySpan<byte> key)
     {
         var hashCode = GetHashCode(key);
@@ -291,8 +312,9 @@ public class Utf8UnorderedMap<TValue> : IEnumerable<KeyValuePair<byte[], TValue>
     /// Attempts to get the value associated with the specified key.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <param name="value">When this method returns, the associated value if found; otherwise, the default value.</param>
+    /// <param name="value">When this method returns, the value associated with <paramref name="key"/> if found; otherwise, the default value.</param>
     /// <returns><see langword="true"/> if the key was found; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetValue(byte[] key, [MaybeNullWhen(false)] out TValue value)
     {
@@ -301,10 +323,10 @@ public class Utf8UnorderedMap<TValue> : IEnumerable<KeyValuePair<byte[], TValue>
     }
 
     /// <summary>
-    /// Attempts to get the value associated with the specified key.
+    /// Attempts to get the value associated with the specified key, without allocating a key.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <param name="value">When this method returns, the associated value if found; otherwise, the default value.</param>
+    /// <param name="value">When this method returns, the value associated with <paramref name="key"/> if found; otherwise, the default value.</param>
     /// <returns><see langword="true"/> if the key was found; otherwise, <see langword="false"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetValue(ReadOnlySpan<byte> key, [MaybeNullWhen(false)] out TValue value)
@@ -321,16 +343,15 @@ public class Utf8UnorderedMap<TValue> : IEnumerable<KeyValuePair<byte[], TValue>
     }
 
     /// <summary>
-    /// Gets a reference to the value associated with the specified key, adding a new entry
-    /// with a default value when the key does not exist.<br/>
-    /// The key is hashed and looked up once, unlike separate <c>TryGetValue</c> and <c>AddOrUpdate</c> calls.
+    /// Gets a writable reference to the value of the specified key, adding an entry with the default value if the key does not exist. Reading and
+    /// updating a value this way hashes the key only once.
     /// </summary>
-    /// <param name="key">The key. A new entry retains this array.</param>
-    /// <param name="exists">When this method returns, <see langword="true"/> if the key already existed; otherwise, <see langword="false"/>.</param>
-    /// <returns>
-    /// A reference to the value slot. Do not add or remove entries, or clear the map,
-    /// while using the reference; these operations can invalidate it.
-    /// </returns>
+    /// <param name="key">The key. A new entry stores this array itself, so do not modify it afterward.</param>
+    /// <param name="exists">When this method returns, <see langword="true"/> if the key already existed; <see langword="false"/> if an entry was
+    /// added.</param>
+    /// <returns>A reference to the stored value. Use it immediately: it becomes invalid when an entry is added or removed, or the map is
+    /// cleared.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     public ref TValue GetValueRefOrAddDefault(byte[] key, out bool exists)
     {
         ArgumentNullException.ThrowIfNull(key);
@@ -338,16 +359,14 @@ public class Utf8UnorderedMap<TValue> : IEnumerable<KeyValuePair<byte[], TValue>
     }
 
     /// <summary>
-    /// Gets a reference to the value associated with the specified key, adding a new entry
-    /// with a default value when the key does not exist.<br/>
-    /// The key is hashed and looked up once, and copied only when a new entry is added.
+    /// Gets a writable reference to the value of the specified key, adding an entry with the default value if the key does not exist. Reading and
+    /// updating a value this way hashes the key only once.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <param name="exists">When this method returns, <see langword="true"/> if the key already existed; otherwise, <see langword="false"/>.</param>
-    /// <returns>
-    /// A reference to the value slot. Do not add or remove entries, or clear the map,
-    /// while using the reference; these operations can invalidate it.
-    /// </returns>
+    /// <param name="key">The key. It is copied to a new array only when an entry is added.</param>
+    /// <param name="exists">When this method returns, <see langword="true"/> if the key already existed; <see langword="false"/> if an entry was
+    /// added.</param>
+    /// <returns>A reference to the stored value. Use it immediately: it becomes invalid when an entry is added or removed, or the map is
+    /// cleared.</returns>
     public ref TValue GetValueRefOrAddDefault(ReadOnlySpan<byte> key, out bool exists)
         => ref this.GetValueRefOrAddDefault(key, out exists, null);
 
@@ -514,9 +533,9 @@ public class Utf8UnorderedMap<TValue> : IEnumerable<KeyValuePair<byte[], TValue>
     #region IEnumerable
 
     /// <summary>
-    /// Returns an enumerator for the map.
+    /// Returns a struct enumerator over the key-value pairs in unspecified order, for use by <c>foreach</c>.
     /// </summary>
-    /// <returns>An enumerator for the collection.</returns>
+    /// <returns>An enumerator positioned before the first entry.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Enumerator GetEnumerator() => new(this);
 
@@ -527,7 +546,8 @@ public class Utf8UnorderedMap<TValue> : IEnumerable<KeyValuePair<byte[], TValue>
         => new Enumerator(this);
 
     /// <summary>
-    /// Enumerates the elements of a <see cref="Utf8UnorderedMap{TValue}"/>.
+    /// Enumerates the key-value pairs of a <see cref="Utf8UnorderedMap{TValue}"/> in unspecified order. Modifications are not detected; do not modify
+    /// the map while enumerating. Do not modify the returned key arrays.
     /// </summary>
     public struct Enumerator : IEnumerator<KeyValuePair<byte[], TValue>>
     {

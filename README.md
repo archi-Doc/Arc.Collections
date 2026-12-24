@@ -4,15 +4,31 @@
 
 日本語ドキュメントは[こちら](doc/README.jp.md)
 
-Arc.Collections is a C# collection library for **.NET 11**.
-It provides sorted and duplicate-key collections with reusable nodes, hash maps with stable node indexes,
-thread-safe hashtables with lock-free lookups, and pooling, buffer, and hashing utilities.
-It is published on [NuGet](https://www.nuget.org/packages/Arc.Collections).
+- [Overview](#overview)
+- [Quick start](#quick-start)
+- [Choosing a type](#choosing-a-type)
+- [Features](#features): [Lists](#lists) · [Sorted maps and sets](#sorted-maps-and-sets) · [Hash maps and sets](#hash-maps-and-sets) · [UTF-keyed maps and hashtables](#utf-keyed-maps-and-hashtables) · [Linked list, sliding list, and queue](#linked-list-sliding-list-and-queue) · [Pools](#pools) · [Temporary buffers and builders](#temporary-buffers-and-builders) · [Helpers](#helpers)
+- [Important notes](#important-notes)
+- [Other information](#other-information)
 
-I know it's reinventing the wheel, but these classes are necessary for implementing [CrossLink](https://github.com/archi-Doc/CrossLink). And reinventing the wheel is kind of fun for me :)
+## Overview
 
-Most types are in the `Arc.Collections` namespace. General helpers are in `Arc`, and specialized search contracts are in `Arc.Collections.HotMethod`.
-The collections are not drop-in replacements for `System.Collections.Generic`: their interfaces, duplicate handling, and mutation rules differ.
+Arc.Collections is a C# library for **.NET 11**. It provides collections that the base class library (BCL) does not have, and tools for avoiding memory allocation.
+
+- **Sorted collections**: trees with reusable nodes, range queries, and duplicate keys, and sorted arrays with access by index.
+- **Hash maps**: stable node indexes, duplicate keys, and `ref` access to values.
+- **UTF-keyed maps and thread-safe hashtables**: lookups by `ReadOnlySpan<byte>` or `ReadOnlySpan<char>` that allocate no key, and lock-free reads.
+- **Special-purpose collections**: a linked list with reusable nodes, a sliding window, and a bounded concurrent queue.
+- **Pools, buffers, and helpers**: object and byte pools, temporary buffers, string and sequence builders, hashing, and text helpers.
+
+| Namespace | Contents |
+| --- | --- |
+| `Arc.Collections` | Collections, hashtables, pools, buffers, and `XxHash3Slim` |
+| `Arc` | General helpers: `BaseHelper`, `Struct128`, `IStringConvertible<T>`, and others |
+| `Arc.Collections.HotMethod` | Specialized binary searches used by the sorted collections |
+
+The names resemble `System.Collections.Generic`, but the types are **not drop-in replacements**: interfaces, duplicate handling, and mutation rules differ.
+Read [Important notes](#important-notes) before using them. Every public type also has XML documentation comments with its rules, and the main types have examples.
 
 ## Quick start
 
@@ -24,313 +40,365 @@ dotnet add package Arc.Collections
 using System;
 using Arc.Collections;
 
-var set = new OrderedSet<int>(new[] { 2, 1, 3 });
-set.Add(0);
-Console.WriteLine(string.Join(", ", set)); // 0, 1, 2, 3
-
+// A sorted map. Its nodes link to their neighbors.
 var map = new OrderedMap<int, string>();
-var (node, added) = map.Add(2, "two"); // Returns the node and whether it was added.
+map.Add(3, "three");
 map.Add(1, "one");
-Console.WriteLine(node.Previous!.Value); // one
+map.Add(2, "two");
+Console.WriteLine(string.Join(", ", map.Keys)); // 1, 2, 3
+Console.WriteLine(map.FindNode(2)!.Next!.Value); // three
 
-map.RemoveNode(node); // The node is now unused.
-map.Add(3, "three", node); // Reuses the node instead of allocating one.
-Console.WriteLine(string.Join(", ", map.Keys)); // 1, 3
+// A thread-safe hashtable with UTF-8 keys.
+var table = new Utf8Hashtable<int>();
+table.TryAdd("alice"u8, 1);
+Console.WriteLine(table.TryGetValue("alice"u8, out var id) ? id : -1); // 1
+
+// A string builder that uses pooled memory.
+using var builder = new PooledStringBuilder();
+builder.Append("Total: ");
+builder.Append(1234.5);
+Console.WriteLine(builder.ToString()); // Total: 1234.5
 ```
 
-## Choosing a collection
+The other samples in this document assume `using System; using System.Collections.Generic; using System.Text; using Arc; using Arc.Collections;`.
 
-| Type | Structure | Order | Duplicates | Nulls | Access by | Similar to |
-| --- | --- | --- | --- | --- | --- | --- |
-| `UnorderedList<T>` | Resizable array | Insertion | Yes | Yes | Index | `List<T>` |
-| `OrderedList<T>` | Sorted array | Comparer | Yes | Yes | Index | |
-| `OrderedKeyValueList<TKey, TValue>` | Sorted parallel arrays | Key comparer | Yes | No | Index | `SortedList<TKey, TValue>` |
-| `OrderedMap<TKey, TValue>` | Red-black tree | Key comparer, optionally reversed | No | Yes | Node | `SortedDictionary<TKey, TValue>` |
-| `OrderedSet<T>` | `OrderedMap<T, byte>` | Comparer, optionally reversed | No | Yes | Node | `SortedSet<T>` |
-| `OrderedMultiMap<TKey, TValue>` | Red-black tree with duplicate lists | Key comparer, optionally reversed | Yes | Yes | Node | |
-| `OrderedMultiSet<T>` | `OrderedMultiMap<T, byte>` | Comparer, optionally reversed | Yes | Yes | Node | |
-| `UnorderedMap<TKey, TValue>` | Hash table | Unspecified | Optional | Yes | Node index | `Dictionary<TKey, TValue>` |
-| `UnorderedSet<T>` | `UnorderedMap<T, byte>` | Unspecified | Optional | Yes | | `HashSet<T>` |
-| `UnorderedMapSlim<TKey, TValue>` | Compact hash table | Unspecified | No | No | `ref` to value | `Dictionary<TKey, TValue>` |
-| `UnorderedLinkedList<T>` | Doubly linked list | Insertion or explicit | Yes | Yes | Node | `LinkedList<T>` |
-| `SlidingList<T>` | Ring buffer of references | Position | Yes | No | Position | |
-| `CircularQueue<T>` | Bounded ring buffer | FIFO | Yes | Yes | | `ConcurrentQueue<T>` (bounded) |
-| `TemporaryList<T>` | `ref struct` with four inline slots | Insertion | Yes | Yes | | |
+## Choosing a type
 
-- Where nulls are not supported, storing a null key or element throws `ArgumentNullException`.
-- Only `OrderedKeyValueList<TKey, TValue>` implements `IDictionary<TKey, TValue>`. `UnorderedList<T>`, `OrderedList<T>`, and `SlidingList<T>` implement `IList<T>`,
-  and `UnorderedLinkedList<T>` implements `ICollection<T>`. The other maps and sets implement only `IEnumerable<T>`.
-- For thread-safe or UTF-keyed lookups, see [Hashtables and UTF-keyed maps](#hashtables-and-utf-keyed-maps).
-
-## Behavior
-
-### Ordering and comparers
-
-- Sorted collections use the supplied `IComparer<T>` or `Comparer<T>.Default`, and treat keys as equal when it returns 0 (`Equals` is not used).
-- The tree collections (`OrderedMap<TKey, TValue>`, `OrderedSet<T>`, `OrderedMultiMap<TKey, TValue>`, `OrderedMultiSet<T>`) accept `reverse: true` for descending order. The sorted lists do not.
-- With the default comparer, null sorts first, or last in a reversed tree. A custom comparer receives null keys and decides their order.
-- With the default comparer, a key whose declared type `T` is an interface or base class is still compared through its runtime `IComparable<T>` implementation. The `Comparer` property (`Comparer<T>.Default`) ignores that implementation and may throw or order such keys differently.
-- `GetLowerBound(key)` returns the first element at or after the key in collection order, and `GetUpperBound(key)` the last element at or before it.
-  The sorted lists return an index (-1 if none), and the trees return a node (null if none).
-- Among the hash-based types, only `UnorderedMap<TKey, TValue>` and `UnorderedSet<T>` accept an `IEqualityComparer<T>`.
-- Do not change a stored key in a way that changes its comparison result or hash code.
-
-### Duplicates and assignment
-
-| Type | Adding an existing key | Indexer setter with an existing key |
+| You need | Use | Similar BCL type |
 | --- | --- | --- |
-| `OrderedMap<TKey, TValue>`, `UnorderedMap<TKey, TValue>` | `Add` returns the existing node (or node index) with `NewlyAdded == false` and keeps the value. | Replaces the value. |
-| `UnorderedMap<TKey, TValue>` with `allowDuplicates: true` | `Add` adds an entry. | Replaces the value of one matching entry. |
-| `OrderedMultiMap<TKey, TValue>`, `OrderedKeyValueList<TKey, TValue>` | `Add` adds an entry after the existing entries with that key. | Adds an entry; never replaces. |
-| `UnorderedMapSlim<TKey, TValue>`, UTF-keyed maps, hashtables | No `Add`. `TryAdd` returns `false` and keeps the value; `AddOrUpdate` replaces it. | Replaces the value (maps only). |
+| Resizable array with span access to its storage | `UnorderedList<T>` | `List<T>` |
+| Sorted elements, duplicates, access by index | `OrderedList<T>` | |
+| Sorted key/value pairs, duplicate keys, access by index | `OrderedKeyValueList<TKey, TValue>` | `SortedList<TKey, TValue>` |
+| Sorted map or set, unique keys | `OrderedMap<TKey, TValue>`, `OrderedSet<T>` | `SortedDictionary<TKey, TValue>`, `SortedSet<T>` |
+| Sorted map or set, duplicate keys | `OrderedMultiMap<TKey, TValue>`, `OrderedMultiSet<T>` | |
+| Hash map with unique non-null keys, or `ref` access to values | `UnorderedMapSlim<TKey, TValue>` | `Dictionary<TKey, TValue>` |
+| Hash map with null keys, duplicate keys, a custom comparer, or node indexes | `UnorderedMap<TKey, TValue>` | `Dictionary<TKey, TValue>` |
+| Hash set, optionally with duplicates | `UnorderedSet<T>` | `HashSet<T>` |
+| Hash map with text keys, looked up by span | `Utf8UnorderedMap<TValue>`, `Utf16UnorderedMap<TValue>` | `Dictionary<string, TValue>` |
+| **Thread-safe** table with text keys | `Utf8Hashtable<TValue>`, `Utf16Hashtable<TValue>` | `ConcurrentDictionary<string, TValue>` |
+| **Thread-safe** table with integer keys | `Int32Hashtable<TValue>`, `UInt32Hashtable<TValue>`, `Int64Hashtable<TValue>`, `UInt64Hashtable<TValue>` | `ConcurrentDictionary<int, TValue>` |
+| **Thread-safe** first-in, first-out queue with a fixed capacity | `CircularQueue<T>` | `ConcurrentQueue<T>` |
+| Linked list whose nodes can be removed and added again | `UnorderedLinkedList<T>` | `LinkedList<T>` |
+| Fixed-size window of objects addressed by an increasing position | `SlidingList<T>` | |
+| Short list within one method, without allocation for up to four elements | `TemporaryList<T>` | |
+| Reuse of interchangeable objects | `ObjectPool<T>` | |
+| Reuse of objects that belong to a key | `KeyedObjectCache<TKey, TObject>` | |
+| Byte buffer with several owners, or one that crosses threads | `BytePool` | `ArrayPool<byte>` |
+| Temporary buffer within one method | `SpanOwner<T>` | `stackalloc` with `ArrayPool<T>` |
+| Building a string | `PooledStringBuilder` | `StringBuilder` |
+| Building a `ReadOnlySequence<T>` | `SequenceBuilder<T>` | |
+| Fast non-cryptographic hash | `XxHash3Slim` | `System.IO.Hashing.XxHash3` |
 
-- Indexer setters add a missing key. `OrderedSet<T>.Add` returns `false` for an existing element, as does `UnorderedSet<T>.Add` unless duplicates are allowed.
-  `OrderedMultiSet<T>` and `OrderedList<T>` insert after the existing equal elements.
-- When a key has duplicates, single-entry operations (`TryGetValue`, `FindFirstNode`, `IndexOf`, `IndexOfKey`, `Remove`, the indexer getter)
-  use the first match in collection order for sorted collections, and an unspecified match for `UnorderedMap<TKey, TValue>`.
-
-### Nodes and node indexes
-
-- A tree node is valid while it is in its collection. Trees do not check ownership: passing an active node from another tree to `RemoveNode` or `SetNodeKey` corrupts both trees.
-- `SetNodeKey` preserves the node object and value while restoring sort order. If the comparer throws, the tree remains unchanged.
-- `RemoveNode` and `Clear` make nodes unused (`OrderedMap<TKey, TValue>.Node.IsUnused` reports this).
-  An unused node's `Previous` and `Next` return null, and `RemoveNode` ignores it.
-- Pass an unused node as the `reuse` argument of `Add` (`AddNode` for `OrderedSet<T>`) to avoid an allocation.
-  A node that is still in use is not reused. If `OrderedMap<TKey, TValue>` or `OrderedSet<T>` already has the key, `reuse` is left untouched.
-- `UnorderedMap<TKey, TValue>` node indexes stay valid across resizing. A removed index can be reused by a later entry, and `Clear` invalidates every index.
-- `UnorderedLinkedList<T>` rejects nodes from other lists. `Remove(node)` and `Clear` detach nodes, which can be added again without allocating.
-
-### Enumeration
-
-- Modifying a collection makes its enumerators throw `InvalidOperationException`, with these exceptions:
-  - Writes through a node's `UnsafeChangeValue` or `ValueRef`, `UnorderedMap<TKey, TValue>.UnsafeChangeValue`, `OrderedMultiMap<TKey, TValue>.SetNodeValue`,
-    `UnorderedList<T>.AsSpan()`, or the array returned by `UnorderedMap<TKey, TValue>.UnsafeGetNodes()` are not detected.
-  - `UnorderedMapSlim<TKey, TValue>`, the UTF-keyed maps, and `TemporaryList<T>` never detect modification; do not modify them while enumerating.
-- `GetEnumerator` returns a struct. So do `Keys` and `Values` (except on `OrderedKeyValueList<TKey, TValue>`), `EnumerateNodes`, and `EnumerateValues`.
-  `foreach` over the concrete type does not allocate; enumerating through an interface boxes the enumerator.
-
-### Complexity
-
-| Type | Lookup | Insertion | Removal |
-| --- | --- | --- | --- |
-| `UnorderedList<T>` | O(1) by index; O(n) search | O(1) amortized append; O(n) insert | O(n) |
-| `OrderedList<T>`, `OrderedKeyValueList<TKey, TValue>` | O(log n) | O(log n) comparisons, O(n) moves | O(n) |
-| Tree collections | O(log n) | O(log n) | O(log n) |
-| Hash maps and sets, hashtables | O(1) average, O(n) worst case | O(1) amortized | O(1) average |
-| `UnorderedLinkedList<T>` | O(n) search | O(1) next to a known node | O(1) given the node |
-| `SlidingList<T>` | O(1) by position; O(n) search | O(1) | O(1); removing the head also skips any holes |
-
-- Operations that scan a key's d duplicates cost O(log n + d), for example `OrderedMultiMap<TKey, TValue>.FindNode(key, value)` and `OrderedMultiSet<T>.GetCount`.
-- `OrderedList<T>.AddRange` with an `ICollection<T>`, array, or span sorts and merges the batch: O(m log m + m log n) comparisons and O(n + m) moves. Other sequences are added one element at a time.
-
-## Collection notes
+## Features
 
 ### Lists
 
-- `UnorderedList<T>.AsSpan()` exposes the backing array. The span is invalid after the list adds or removes elements or changes capacity.
-- `UnorderedList<T>`, `OrderedList<T>`, and `OrderedKeyValueList<TKey, TValue>` support `EnsureCapacity` to reserve space before a batch of additions.
-  `Clear` keeps that capacity; `TrimExcess` can release unused capacity after a workload shrinks.
-- `OrderedList<T>` derives from `UnorderedList<T>`. Its `Insert` and indexer setter throw `InvalidOperationException`.
-  Writes through an `UnorderedList<T>` reference or `AsSpan()` bypass the sort order, and the base `Contains`, `IndexOf`, and `Remove` search linearly with `EqualityComparer<T>.Default`.
-- `OrderedKeyValueList<TKey, TValue>.Keys` and `Values` are live, read-only `IList<T>` views.
-- Copying an `OrderedKeyValueList<TKey, TValue>` with the same comparer instance keeps the duplicate order; otherwise duplicate order is unspecified.
-  The single-argument copy constructor uses `Comparer<TKey>.Default`, so pass the source's `Comparer` when it is custom.
+`UnorderedList<T>` is a resizable array. `OrderedList<T>` keeps its elements sorted, and `OrderedKeyValueList<TKey, TValue>` keeps pairs sorted by key in two parallel arrays.
+The sorted lists allow duplicates and keep them in insertion order.
 
-### Trees
-
-- `GetRange(lower, upper)` returns the first and last nodes in the range. In a reversed tree, `lower` is the larger key.
-- `OrderedMultiMap<TKey, TValue>.EnumerateValues(key)` and `EnumerateNodes(key)` visit a key's entries in insertion order.
-  `FindNode(key, value)` and `Remove(key, value)` match values with `EqualityComparer<TValue>.Default`.
-
-### Hash maps
-
-- `UnorderedMap<TKey, TValue>` never passes null keys to its comparer.
-- Hash maps and sets keep their capacity on `Clear`. Specify the expected capacity in their constructors to reduce resizing during initial population.
-- `GetValueRefOrAddDefault` (`UnorderedMapSlim<TKey, TValue>` and the UTF-keyed maps) returns a reference to the value slot with one lookup;
-  the reference is invalid after an add, a removal, or `Clear`.
-
-### SlidingList\<T\>
-
-`SlidingList<T>` is a ring buffer whose elements are addressed by **position**, not by zero-based index.
-
-- `Add` returns the new element's position, or -1 when the list is full.
-- Positions wrap to 0 after `int.MaxValue`. Valid positions are `[StartPosition, StartPosition + Capacity)`, modulo 2^31.
-- Removing a middle element leaves a hole that still uses a slot: `UsedSlotCount` counts it, `Count` does not.
-  Removing the head, `Slide()`, and `GetFirstOrDefault()` move the window past holes, so `GetFirstOrDefault()` is a write: it can invalidate enumerators.
-- The `IList<T>` members take positions. `Insert` overwrites a slot, and `ICollection<T>.Add` drops the element when the list is full.
-  Index-based LINQ operators such as `ElementAt` return wrong results unless `StartPosition` is 0 and there are no holes.
-- `Clear()` starts the new window at the former `EndPosition`. `Resize(capacity)` keeps positions; it returns `false` and changes nothing when `capacity` is less than `UsedSlotCount`.
+| Member | Description |
+| --- | --- |
+| `AddRange` | Adds a sequence, array, or span. `OrderedList<T>` sorts and merges the added elements. Not available on `OrderedKeyValueList`. |
+| `AsSpan()`, `AsReadOnlySpan()` | Expose the storage of the lists of elements. |
+| `EnsureCapacity(n)`, `TrimExcess()` | Reserve and release space. `Clear()` keeps the capacity. |
+| `BinarySearch(x)` | Index of the first match, or a negative number whose complement (`~`) is the insertion index. Sorted lists only. |
+| `GetLowerBound(x)`, `GetUpperBound(x)` | Index of the first element ≥ `x`, or of the last element ≤ `x`; -1 if there is none. Sorted lists only. |
+| `RangeOf(x)`, `RangeOfKey(key)` | Half-open range `(Start, End)` of all matches. |
+| `Keys[i]`, `Values[i]`, `RemoveAt(i)`, `RemoveRange(i, n)`, `RemoveAll(key)` | Access `OrderedKeyValueList` by index, and remove a range or all entries of a key. |
 
 ```csharp
-using System;
-using Arc.Collections;
+var list = new OrderedList<int>([3, 1, 2]);
+list.Add(2);
+Console.WriteLine(string.Join(", ", list)); // 1, 2, 2, 3
+var (start, end) = list.RangeOf(2);
+Console.WriteLine($"{start}..{end}"); // 1..3
 
+var pairs = new OrderedKeyValueList<int, string>();
+pairs.Add(2, "b");
+pairs.Add(1, "a");
+pairs[2] = "c"; // Adds a second entry with key 2.
+Console.WriteLine(pairs.Count); // 3
+Console.WriteLine(pairs.Values[0]); // a
+```
+
+- `Insert` and the indexer setter of `OrderedList<T>` throw `InvalidOperationException`. It derives from `UnorderedList<T>`, so do not write through a base-class reference or `AsSpan()`: that breaks the sort order.
+- `TemporaryList<T>` is a `ref struct` with `Add`, `Count`, `ToArray()`, and `foreach`. Elements after the fourth go to the heap. It needs no disposal; do not copy it.
+
+### Sorted maps and sets
+
+`OrderedMap<TKey, TValue>` and `OrderedSet<T>` are red-black trees with unique keys. `OrderedMultiMap<TKey, TValue>` and `OrderedMultiSet<T>` allow duplicates and keep them in insertion order.
+Pass an `IComparer<T>` for a custom order, and `reverse: true` for descending order.
+
+| Member | Description |
+| --- | --- |
+| `Add(key, value)` | Returns `(Node, NewlyAdded)`. The unique collections keep an existing entry; the multi collections always add. |
+| `First`, `Last` (`FirstNode`, `LastNode` on sets) | The ends of the collection, or null. |
+| `Node.Previous`, `Node.Next` | Neighbors in sort order. |
+| `FindNode(key)`, `FindFirstNode(key)` | Node of a key, or null. The multi collections use `FindFirstNode`. |
+| `GetLowerBound(key)`, `GetUpperBound(key)` | First node at or after the key, or last node at or before it; null if there is none. |
+| `GetRange(lower, upper)` | First and last nodes of an inclusive range. |
+| `RemoveNode(node)` | Removes a node without a search. |
+| `Add(key, value, reuse)` | Adds an entry with a removed node instead of allocating one. |
+| `SetNodeKey(node, key)`, `SetNodeValue(node, value)` | Change a key (the node moves) or a value (maps only). |
+| `EnumerateNodes(key)`, `EnumerateValues(key)`, `Remove(key, value)`, `GetCount(x)`, `RemoveAll(x)` | Work with duplicates. The first three belong to `OrderedMultiMap`; `EnumerateNodes`, `GetCount`, and `RemoveAll` to `OrderedMultiSet`. |
+
+`OrderedSet<T>.Add` returns a `bool`; `AddNode` returns the node. `OrderedMultiSet<T>.Add` returns the node.
+
+```csharp
+var map = new OrderedMap<int, string>();
+var (node, added) = map.Add(20, "b"); // added == true
+map.Add(10, "a");
+map.Add(30, "c");
+
+var (lower, upper) = map.GetRange(15, 30); // An inclusive range.
+for (var n = lower; n is not null; n = n == upper ? null : n.Next)
+{
+    Console.WriteLine($"{n.Key}: {n.Value}"); // 20: b, 30: c
+}
+
+map.RemoveNode(node); // The node is now unused.
+map.Add(40, "d", node); // Reuses the node: no allocation.
+
+var multi = new OrderedMultiMap<string, int>();
+multi.Add("x", 1);
+multi.Add("x", 2);
+Console.WriteLine(string.Join(", ", multi.EnumerateValues("x"))); // 1, 2
+```
+
+### Hash maps and sets
+
+| Type | Keys | Specific members |
+| --- | --- | --- |
+| `UnorderedMap<TKey, TValue>` | Null allowed; duplicates with `allowDuplicates: true`; optional `IEqualityComparer<TKey>` | `Add` returns `(NodeIndex, NewlyAdded)`. A node index is an `int` for `SetNodeValue`, `SetNodeKey`, and `RemoveNode`, without hashing the key. Also `FindFirstNode`, `FindNode`, `EnumerateNodes`, and `EnumerateValues`. |
+| `UnorderedMapSlim<TKey, TValue>` | Unique, not null, default comparer | `TryAdd`, `AddOrUpdate`, and `GetValueRefOrAddDefault`, which returns a `ref` to the value. There is no `Add`. |
+| `UnorderedSet<T>` | Null allowed; duplicates with `allowDuplicates: true`; optional `IEqualityComparer<T>` | `Add` returns `false` if the element exists. |
+
+```csharp
+var counts = new UnorderedMapSlim<string, int>();
+foreach (var word in new[] { "a", "b", "a" })
+{
+    counts.GetValueRefOrAddDefault(word, out _)++; // One lookup per word.
+}
+
+Console.WriteLine(counts["a"]); // 2
+
+var map = new UnorderedMap<string, int>(StringComparer.OrdinalIgnoreCase);
+var (index, _) = map.Add("Key", 1);
+map.SetNodeValue(index, 2); // Direct access, without hashing the key.
+Console.WriteLine(map["KEY"]); // 2
+```
+
+### UTF-keyed maps and hashtables
+
+| Type | Keys | Thread-safe | Specific members |
+| --- | --- | --- | --- |
+| `Utf8UnorderedMap<TValue>`, `Utf16UnorderedMap<TValue>` | UTF-8: `byte[]` or `ReadOnlySpan<byte>`; UTF-16: `string` or `ReadOnlySpan<char>` | No | Indexer, enumerator, `GetValueRefOrAddDefault`, `Remove` |
+| `Utf8Hashtable<TValue>`, `Utf16Hashtable<TValue>` | Same as above | Yes | `GetOrAdd`, `TryRemove`, `ToArray`, `ToKeyValuePairs` |
+| `Int32Hashtable<TValue>`, `UInt32Hashtable<TValue>`, `Int64Hashtable<TValue>`, `UInt64Hashtable<TValue>` | `int`, `uint`, `long`, `ulong` | Yes | `GetOrAdd`, `TryRemove`, `ToArray` |
+
+All of them have `TryAdd`, `AddOrUpdate`, `TryGetValue`, `ContainsKey`, `Clear`, and `Count`. The hashtables have no indexer and no enumerator.
+
+```csharp
+var table = new Utf16Hashtable<int>();
+table.AddOrUpdate("alice", 1);
+Console.WriteLine(table.TryAdd("alice", 2)); // False: the value is kept.
+var bob = table.GetOrAdd("bob", static key => key.Length); // 3
+
+ReadOnlySpan<char> input = "id=alice";
+Console.WriteLine(table.TryGetValue(input.Slice(3), out var id) ? id : -1); // 1 (no key is allocated)
+```
+
+- A span key is copied only when an entry is added. A `byte[]` or `string` key is stored by reference: **never modify a stored `byte[]` key**, including the arrays returned by enumeration and `ToKeyValuePairs`.
+- Keys are compared by their exact contents, without normalization or case folding.
+- In the hashtables, writes take a lock and lookups do not. A lookup sees each key as it was before or after a concurrent write.
+- The `GetOrAdd` factory runs while the lock is held. Keep it short, and do not modify the same table in it.
+
+### Linked list, sliding list, and queue
+
+- `UnorderedLinkedList<T>` has `AddFirst`, `AddLast`, `AddBefore`, `AddAfter`, `Remove`, `MoveToFirst`, and `MoveToLast`. All of them take a node, and a removed node can be added again.
+- `CircularQueue<T>` has `TryEnqueue` and `TryDequeue` for any number of producers and consumers. The capacity is rounded up to a power of two. It never blocks: `TryDequeue` returns `false` when the queue is empty, and `TryEnqueue` when it is full or, briefly, while another thread is finishing a dequeue.
+- `SlidingList<T>` is a ring buffer for reference types. `Add` returns a **position**, a number that increases with each element and wraps to 0 after `int.MaxValue`. All members, including the indexer, take a position instead of a zero-based index.
+
+```csharp
 var window = new SlidingList<string>(3);
-var a = window.Add("a"); // a == 0
-var b = window.Add("b"); // b == 1
-window.Add("c"); // Position 2.
-Console.WriteLine(window.Add("d")); // -1 (full)
+var a = window.Add("a"); // 0
+var b = window.Add("b"); // 1
+window.Add("c"); // 2
+Console.WriteLine(window.Add("d")); // -1: the list is full.
 
-window.TryRemoveAt(b); // Leaves a hole at position 1.
-Console.WriteLine(window.CanAdd); // False: the hole still uses a slot.
-window.TryRemoveAt(a); // Removes the head and slides past the hole.
+window.TryRemoveAt(b); // Leaves a hole that still uses a slot.
+Console.WriteLine(window.CanAdd); // False
+window.TryRemoveAt(a); // Removing the head slides the window past the hole.
 Console.WriteLine(window.StartPosition); // 2
 Console.WriteLine(window.Add("d")); // 3
-Console.WriteLine(window[3]); // d (the argument is a position)
+Console.WriteLine(window[3]); // d
 ```
 
-### Other collections
+- `SlidingList<T>.UsedSlotCount` includes holes. `Count` excludes them and is available only through an interface: `((ICollection<T>)list).Count`.
+- `SlidingList<T>.Insert` overwrites a slot and shifts nothing. `GetFirstOrDefault()` can move the window, so it counts as a write. Index-based LINQ operators such as `ElementAt` are not suitable for this type.
 
-- `CircularQueue<T>` has a fixed capacity, rounded up to a power of two between 2 and 2^30. Under concurrent access, `Count` is an estimate.
-  `TryEnqueue` returns `false` when the queue is full, or briefly while a concurrent dequeue finishes; `TryDequeue` returns `false` when it is empty.
-- `TemporaryList<T>` stores elements after the fourth in a heap-allocated `List<T>`. It needs no disposal, but do not copy it: copies share that list.
+### Pools
 
-## Hashtables and UTF-keyed maps
-
-| Type | Keys | Notes |
-| --- | --- | --- |
-| `Int32Hashtable<TValue>`, `UInt32Hashtable<TValue>`, `Int64Hashtable<TValue>`, `UInt64Hashtable<TValue>` | `int`, `uint`, `long`, `ulong` | Thread-safe. No indexer or enumerator. |
-| `Utf8Hashtable<TValue>`, `Utf16Hashtable<TValue>` | UTF-8: `byte[]` or `ReadOnlySpan<byte>`. UTF-16: `string` or `ReadOnlySpan<char>`. | Thread-safe. No indexer or enumerator. |
-| `Utf8UnorderedMap<TValue>`, `Utf16UnorderedMap<TValue>` | Same as the UTF hashtables | Not thread-safe. Has an indexer, an enumerator, and `GetValueRefOrAddDefault`. |
-
-- Hashtable writes and the `ToArray` and `ToKeyValuePairs` snapshots take the write lock.
-  Lookups are lock-free and see each key as it was before or after a concurrent write; `Count` may briefly lag behind them.
-- The `GetOrAdd` factory runs under the write lock and must not modify the same table. A change that invalidates the pending insertion (same bucket, growth, or `Clear`) throws `InvalidOperationException`; other changes are not detected.
-- Numeric keys are bucketed by their low-order bits (64-bit keys first XOR their two halves), so regular patterns such as multiples of a large power of two can share a bucket.
-- UTF keys are compared by ordinal content, without validation, normalization, or case folding.
-- A span key is copied only when a new entry is added. A `byte[]` or `string` key is stored by reference, not copied:
-  **do not modify a stored `byte[]` key**, including arrays returned by enumeration or `ToKeyValuePairs`.
+`ObjectPool<T>` reuses objects created by a factory. It does not reset them.
 
 ```csharp
-using System;
-using Arc.Collections;
-
-var ids = new Utf8UnorderedMap<int>();
-ids.AddOrUpdate("alice"u8, 1); // Copies the span into a new key array.
-ids.AddOrUpdate("alice"u8, 2); // Updates the existing entry.
-Console.WriteLine(ids.TryAdd("alice"u8, 3)); // False
-Console.WriteLine(ids.TryGetValue("alice"u8, out var id) ? id : -1); // 2
+var pool = new ObjectPool<StringBuilder>(static () => new StringBuilder());
+var sb = pool.Rent();
+sb.Append("text");
+Console.WriteLine(sb.ToString()); // text
+sb.Clear(); // Reset the state before returning the object.
+pool.Return(sb);
 ```
 
-## Pools and buffers
-
-| Type | Purpose |
-| --- | --- |
-| `ObjectPool<T>` | Reuses objects created by a caller-supplied factory. |
-| `KeyedObjectCache<TKey, TObject>` | Holds at most one object per key and evicts the oldest object when full. |
-| `BytePool` | Pools byte arrays in power-of-two buckets and tracks ownership with reference-counted handles. |
-| `SpanOwner<T>` | Uses a caller-supplied scratch span when it is large enough, and otherwise rents from `ArrayPool<T>.Shared`. |
-| `SequenceBuilder<T>` | Builds a `ReadOnlySequence<T>` from pooled chunks. |
-| `PooledStringBuilder` | Builds a string from pooled character chunks. |
-
-### ObjectPool\<T\> and KeyedObjectCache\<TKey, TObject\>
-
-- `ObjectPool<T>.PoolSize` is rounded up to a power of two (default 32). The factory must be thread-safe and return a new instance each time.
-- The pool does not reset objects. Restore any state that the next renter must not inherit before calling `Return`.
-- `Return` disposes an `IDisposable` object when the pool is full, and `Dispose` disposes the pooled objects.
-  Return each object only once (a second return is not detected) and before disposing the pool; afterward, `Rent` and `Return` throw `ObjectDisposedException`.
-- `KeyedObjectCache<TKey, TObject>.TakeOrDefault(key)` transfers ownership of the cached object to the caller. `TryAdd(key, obj)` transfers ownership to the cache only when it returns `true`.
-- The cache disposes evicted objects under its lock. Their `Dispose` must not wait for another thread that uses the cache.
-- `CreateLease(key, obj)` returns a `Lease` that offers the object to the cache when disposed, and disposes the object if the cache rejects it.
-  Dispose a lease only once; copies count as the same lease. `lease = lease.Return()` leaves an empty lease that is safe to dispose.
-- Disposing either pool or cache attempts to dispose every stored object. If any disposal fails, it throws an `AggregateException` after draining the remaining objects.
-
-### BytePool
-
-- `Rent(length)` returns a `RentedArray` with one owned reference. `RentedMemory` and `RentedReadOnlyMemory` are views of a range.
-- Rented arrays are **not cleared**. A pooled array has its bucket's power-of-two length; a request of 0 or above the largest bucket gets an unpooled array of exactly that length.
-- `Rent(0)` uses shared empty storage but returns a separate ownership handle that must be returned once.
-- `BytePool.Default` pools arrays up to 16 MiB and retains up to about 200 MiB in total. `CreateExponential` and `CreateFlat` set other limits.
-- Copying a handle and creating views (`AsMemory`, `AsReadOnlyMemory`, `ReadOnly`, `Slice`) do **not** add an owner.
-  `IncrementAndShare` does. Return or dispose each owned reference exactly once.
-- After the final return, every handle and view is invalid, because the array and its `RentedArray` can go to another renter.
-- `CreateFrom(byte[])` on `RentedArray`, `RentedMemory`, or `RentedReadOnlyMemory` tracks an unpooled array with the same rules.
-  `CreateFrom(ReadOnlyMemory<byte>)` creates an untracked view that needs no return; the view is empty if the memory is not array-backed.
+`KeyedObjectCache<TKey, TObject>` holds up to one object per key and evicts the oldest object when it is full. `TakeOrDefault` removes the object from the cache, and a lease puts it back.
 
 ```csharp
-using System;
-using Arc.Collections;
+using var cache = new KeyedObjectCache<string, StringBuilder>(100);
+using (var lease = cache.CreateLease("key", cache.TakeOrDefault("key") ?? new StringBuilder()))
+{
+    lease.Object!.Append("text"); // This caller has exclusive use of the object.
+} // Returns the object to the cache.
 
-var rented = BytePool.Default.Rent(100);
-Console.WriteLine(rented.Array.Length); // 128
-var view = rented.AsMemory(0, 100); // A view, not an owner.
-view.Span.Clear();
-var shared = view.IncrementAndShare(); // A second owner.
-Console.WriteLine(rented.ReferenceCount); // 2
+Console.WriteLine(cache.Count); // 1
+```
 
+`BytePool` rents byte arrays through reference-counted handles, so that several owners can share an array. `BytePool.Default` pools arrays of up to 16 MiB and keeps about 200 MiB at most; `CreateExponential` and `CreateFlat` create pools with other limits.
+
+```csharp
+var rented = BytePool.Default.Rent(100); // One owned reference.
+Console.WriteLine(rented.Array.Length); // 128: the next power of two.
+var view = rented.AsMemory(0, 100); // A RentedMemory view, not an owner.
+view.Span.Clear(); // Rented arrays are not cleared.
+
+var shared = view.IncrementAndShare(); // A second owned reference.
 rented.Return();
-shared.Return(); // The final return: all handles and views are now invalid.
+shared.Return(); // The last return: every handle and view is now invalid.
 ```
+
+- Creating, copying, or slicing a view does not add an owner; `IncrementAndShare` and `TryIncrement` do.
+- `RentedMemory` is writable and `RentedReadOnlyMemory` is read-only. `CreateFrom(byte[])` wraps an array that does not belong to a pool, and `CreateFrom(ReadOnlyMemory<byte>)` creates a view that needs no return.
 
 ### Temporary buffers and builders
 
-- `SpanOwner<T>`, `SequenceBuilder<T>`, and `PooledStringBuilder` are `ref struct` types that own pooled arrays.
-  Do not copy them while they own resources, dispose them once, and do not use their spans or sequences afterward.
-- `SpanOwner<T>` does not clear a rented array before use. `BaseHelper.StackallocThreshold` (1024) is the suggested size limit for a `stackalloc` scratch span.
-- `SequenceBuilder<T>` and `PooledStringBuilder` copy the spans passed to them, so a span can be stack-allocated (`stackalloc`).
-- `SequenceBuilder<T>.AddRange` copies a span into pooled chunks without requiring one contiguous array.
-  `ToReadOnlySequence()` finalizes the builder; later `Add` and `AddRange` calls throw `InvalidOperationException`.
-  Consume the returned sequence before disposing the builder. The written elements of reference-containing arrays are cleared on return by default;
-  the constructor's `clearArrayOnReturn` argument overrides this behavior.
-- `PooledStringBuilder` formats with the invariant culture unless you pass a provider; a null provider uses the current culture for numbers and dates. `AppendLine` appends `\n`.
-- `PooledStringBuilder.Clear()` retains its current character array for reuse; `Dispose()` returns every array and resets the builder for reuse.
-  `ToString()` creates an independent string that remains valid after either operation.
+These types are `ref struct`s. Declare them with `using`, and do not copy them.
 
 ```csharp
-using System;
-using Arc;
-using Arc.Collections;
-
-using var owner = new SpanOwner<byte>(stackalloc byte[BaseHelper.StackallocThreshold], 4096); // Rents: 4096 > 1024.
-owner.Span.Clear();
+var length = 4096;
+using var owner = new SpanOwner<byte>(stackalloc byte[BaseHelper.StackallocThreshold], length); // Rents, because 4096 > 1024.
+Console.WriteLine(owner.Span.Length); // 4096: exactly the requested length. The contents are undefined.
 
 using var text = new PooledStringBuilder();
-text.Append("Total: ");
-text.Append(1234.5);
-Console.WriteLine(text.ToString()); // Total: 1234.5
+text.Append(255, "X4", null); // Any ISpanFormattable value, with an optional format.
+text.AppendLine(); // Always "\n".
+Console.WriteLine(text.ToString().Length); // 5
+
+using var sequence = new SequenceBuilder<int>();
+sequence.Add(1);
+sequence.AddRange([2, 3]);
+var result = sequence.ToReadOnlySequence(); // Finishes building. Valid until the builder is disposed.
+Console.WriteLine(result.Length); // 3
 ```
 
-## Helpers
+- `PooledStringBuilder.Append(value)` uses the invariant culture. With `Append(value, format, provider)`, a null provider selects the current culture for numbers and dates.
+- `PooledStringBuilder` can be used again after `Clear()`. `SequenceBuilder<T>` cannot be reused, and adding after `ToReadOnlySequence()` throws `InvalidOperationException`.
 
-| Type or namespace | Purpose |
+### Helpers
+
+| Type | Purpose |
 | --- | --- |
-| `XxHash3Slim` | Allocation-free, non-cryptographic XXH3 64-bit hashing; `Hash64(ReadOnlySpan<byte>, seed)` returns the same values as `System.IO.Hashing.XxHash3.HashToUInt64`. The string and character-span overloads hash UTF-16 bytes in native byte order with seed 0. `Combine` and `CombineRotateMultiply` mix two hashes in argument order. |
-| `CollectionHelper` | Power-of-two capacity rounding and a prime table for sizing hash tables. |
-| `TagObject` | One cached object per tag from 0 to 255, for storing a small tag in an `object` field without boxing. |
-| `Arc.BaseHelper` | Line, text-scanning, number, UTF-8, conversion, and embedded-resource helpers. |
-| `Arc.Struct128`, `Arc.Struct256` | Fixed-size binary values with overlapping fields. Bytes use native byte order; `CompareTo` compares the signed `long` fields in order. |
-| `Arc.IStringConvertible<T>`, `Arc.IUtf8Convertible<T>`, `Arc.IConversionOptions` | Span-based UTF-16 and UTF-8 parsing and formatting contracts, with typed options. |
-| `Arc.VersionHelper` | Version numbers of the entry assembly, or of a loaded assembly selected by name substring (`SetAssembly`). |
-| `Arc.AppCloseHandler` | Runs the first registered handler at most once, on process exit or a Windows console close event (not on Ctrl+C). Later `Register` calls are ignored. |
-| `Arc.Collections.HotMethod` | `HotMethodResolver` provides `IHotMethod<T>` and `IHotTreeMethod<TKey, TValue>` searches for the 8- to 128-bit integer types, `float`, `double`, and `DateTime`. `IHotMethod` and `IHotTreeMethod` are their non-generic markers. |
+| `XxHash3Slim` | `Hash64` for bytes, equal to `System.IO.Hashing.XxHash3.HashToUInt64`, and for the UTF-16 bytes of characters. `Combine` mixes two hashes. Not for security. |
+| `TagObject` | `FromTag(0..255)` returns a cached object, for storing a small number in an `object` field without boxing. |
+| `CollectionHelper` | Power-of-two and prime capacities for implementing hash tables. |
+| `Arc.BaseHelper` | `SplitLines`, `ConvertLfToCrLf`, `CountOccurrences`, `TryAppend`, `CountDecimalChars`, `TrimAtFirstNull`, `GetCompleteUtf8Length`, `CircularCompareTo`, `TryLoadResource`, and others. |
+| `Arc.Struct128`, `Arc.Struct256` | Immutable 128-bit and 256-bit values for identifiers and hashes, readable as `UInt128`, `long`, or `int` fields. |
+| `Arc.IStringConvertible<T>`, `Arc.IUtf8Convertible<T>` | Interfaces for parsing and formatting through spans that report the number of characters or bytes read. `BaseHelper.ConvertToString`, `ConvertToUtf8`, and `TryParseFromEnvironmentVariable` accept `IStringConvertible<T>`. |
+| `Arc.VersionHelper` | Version of the entry assembly, or of another loaded assembly (`SetAssembly`). |
+| `Arc.AppCloseHandler` | `Register` runs one handler at process exit or when a Windows console is closed, but not on Ctrl+C. Only the first registered handler is used. |
+| `HotMethodResolver` | `Get<T>(comparer)` returns a specialized `LowerBound` and `UpperBoundExclusive` search for sorted spans of 8- to 128-bit integers, `float`, `double`, or `DateTime`; null for other types or comparers. The sorted collections use it automatically. |
 
-- `BaseHelper.GetCompleteUtf8Length` excludes an incomplete trailing sequence but does not validate the text.
-  `TryLoadResource(null, name)` loads from the Arc.Collections assembly, not from the caller's.
-- `BaseHelper.ConvertToString` and `ConvertToUtf8` use `IStringConvertible<T>`; `ConvertToUtf8` formats UTF-16 text first, then encodes it as UTF-8.
-  They return an empty result when no length is available or formatting returns `false`, and do not retry with a larger buffer. Exceptions from the formatter propagate.
-- In each conversion interface, at least one length member (`GetStringLength()` or `MaxStringLength`; `GetUtf8Length()` or `MaxUtf8Length`) must return a nonnegative length; the other may return -1.
-- `BaseHelper.TryParseFromSourceOrEnvironmentVariable` and `TryParseFromEnvironmentVariable` accept a successfully parsed prefix.
-  Call the conversion interface's `TryParse` directly and check the consumed length when the entire input must be valid.
-- `BaseHelper.CircularCompareTo`, `CircularMin`, and `CircularMax` compare wrapping counters. This order is not transitive over the entire integer range;
-  use it only when all compared values fit within a window narrower than half the integer range.
-- The sorted collections use the `HotMethod` searches automatically with the default comparer. The library never calls a custom `IHotMethodResolver`.
+- `BaseHelper.TryLoadResource(null, name)` searches Arc.Collections, not the calling assembly.
+- `BaseHelper.CircularCompareTo` orders numbers that wrap around. Use it only for values within half of the integer range.
 
-## Thread safety
+## Important notes
+
+### Existing keys
+
+No method throws because a key already exists.
+
+| Type | Method for adding | Existing key | Indexer setter |
+| --- | --- | --- | --- |
+| `OrderedMap`, `UnorderedMap` | `Add` | Keeps the value; `NewlyAdded` is `false` | Replaces the value |
+| `UnorderedMap` with `allowDuplicates: true` | `Add` | Adds an entry | Replaces the value of one entry |
+| `OrderedMultiMap`, `OrderedKeyValueList` | `Add` | Adds an entry | **Adds an entry**; never replaces |
+| `UnorderedMapSlim`, UTF-keyed maps | `TryAdd`, `AddOrUpdate` | `TryAdd` keeps the value; `AddOrUpdate` replaces it | Replaces the value |
+| Hashtables | `TryAdd`, `AddOrUpdate`, `GetOrAdd` | `TryAdd` and `GetOrAdd` keep the value; `AddOrUpdate` replaces it | None |
+
+An indexer getter throws `KeyNotFoundException` for a missing key; use `TryGetValue`.
+For a key with duplicates, `TryGetValue`, `Remove(key)`, and the getter use the oldest entry in the sorted collections, and an unspecified one in `UnorderedMap`.
+
+### Interfaces and nulls
+
+- `OrderedKeyValueList` implements `IDictionary<TKey, TValue>`; `UnorderedList`, `OrderedList`, and `SlidingList` implement `IList<T>`; `UnorderedLinkedList` implements `ICollection<T>`. The other maps and sets implement only `IEnumerable<T>`.
+- Null keys and elements are allowed, except in `OrderedKeyValueList`, `UnorderedMapSlim`, the UTF-keyed types, and `SlidingList`, which throw `ArgumentNullException`.
+- With the default comparer, null sorts first, or last in a reversed tree. A custom `IComparer<T>` must handle null if you store it.
+
+### Order and comparers
+
+- Sorted collections treat keys as equal when the comparer returns 0; `Equals` is not used.
+- In a reversed tree, "first", "next", "lower", and "upper" follow the descending order: the `lower` argument of `GetRange` is the larger key.
+- Do not change a stored key in a way that changes its order or hash code.
+- The order of the hash collections is unspecified.
+
+### Nodes, indexes, and references
+
+- A tree node is valid until it is removed. Pass only nodes of the same tree to node operations: **ownership is not checked**, and a node of another tree corrupts both. `UnorderedLinkedList` does check ownership.
+- `RemoveNode` ignores a node that was already removed. A removed node can be passed to `Add` as `reuse`. A node that is still in use is not reused.
+- An `UnorderedMap` node index is valid until its entry is removed, even if the map grows. A later entry can get the same index.
+- A span from `AsSpan()` and a `ref` from `GetValueRefOrAddDefault` are invalid after any addition, removal, `Clear`, or change of capacity.
+
+### Enumeration
+
+- Modifying a collection makes its enumerators throw `InvalidOperationException` when they advance.
+- `UnorderedMapSlim`, the UTF-keyed maps, and `TemporaryList` **do not detect** modification. Do not modify them while enumerating.
+- To change a value while enumerating, use the methods that are not treated as a modification, such as `UnsafeChangeValue` of a node or `UnorderedMap`.
+- `foreach` over the concrete type does not allocate, except for `Keys` and `Values` of `OrderedKeyValueList`. Enumerating through an interface allocates an enumerator.
+
+### Ownership of pooled objects
+
+- Return each rented object, handle, or lease exactly once, and do not use it afterward. `ObjectPool` and `Lease` do not detect a second return; `BytePool` handles throw `InvalidOperationException`.
+- Rented memory is **not cleared**, and an array from `BytePool` can be longer than requested.
+- A `BytePool` array can go to another renter after the last return. Do not use handles or views that you obtained before it.
+- `ObjectPool` and `KeyedObjectCache` dispose `IDisposable` objects that they do not keep. After `ObjectPool.Dispose()`, `Rent` and `Return` throw `ObjectDisposedException`.
+
+### Thread safety
 
 | Type | Concurrent use |
 | --- | --- |
-| `CircularQueue<T>` | Multiple producers and consumers. |
-| Numeric and UTF hashtables | Any mix of readers and writers. |
-| `ObjectPool<T>` | `Rent` and `Return` are thread-safe. `Dispose` must not overlap them. |
-| `KeyedObjectCache<TKey, TObject>` | All members are thread-safe. |
-| `BytePool` and its handles | Renting, returning, and reference counting are thread-safe; `SetPoolLimit` is not. Access to the bytes is not synchronized. |
-| `XxHash3Slim`, `HotMethodResolver`, `AppCloseHandler`, `VersionHelper` | Thread-safe, except `VersionHelper.SetAssembly`; call it at startup. |
-| `SpanOwner<T>`, `SequenceBuilder<T>`, `PooledStringBuilder`, `TemporaryList<T>` | Not thread-safe; do not share an instance. |
-| All other collections | Concurrent reads are safe while no thread writes; otherwise synchronize all access. `SlidingList<T>.GetFirstOrDefault()` is a write. |
+| Hashtables, `CircularQueue`, `KeyedObjectCache` | All members |
+| `ObjectPool` | `Rent` and `Return`; `Dispose` must not overlap them |
+| `BytePool` | Renting, returning, and reference counting; not `SetPoolLimit` or access to the bytes |
+| Static helpers | Yes, except `VersionHelper.SetAssembly`; call it at startup |
+| All other collections | Reads only while no thread writes; otherwise use a lock |
+| `ref struct` types | One thread only |
 
-## Build and test
+### Complexity
 
-From the repository root with the .NET 11 SDK installed:
+| Type | Lookup | Addition | Removal |
+| --- | --- | --- | --- |
+| `UnorderedList` | O(1) by index, O(n) by value | O(1) amortized | O(n) |
+| `OrderedList`, `OrderedKeyValueList` | O(log n) | O(n); `OrderedList.AddRange` merges a batch of m in O(m log m + m log n) comparisons and O(n + m) moves | O(n) |
+| Trees | O(log n) | O(log n) | O(log n) |
+| Hash maps, sets, and hashtables | O(1) average | O(1) amortized | O(1) average |
+| `UnorderedLinkedList` | O(n) by value | O(1) | O(1) by node |
+| `SlidingList` | O(1) by position | O(1) | O(1) by position |
+
+The numeric hashtables select a bucket by the low bits of the key, so keys such as multiples of a large power of two share buckets and are slower to find.
+
+## Other information
+
+### Build and test
+
+Install the .NET 11 SDK, and run these commands from the repository root:
 
 ```sh
 dotnet restore Arc.Collections.slnx
@@ -338,41 +406,43 @@ dotnet build Arc.Collections.slnx -c Release --no-restore
 dotnet test --project xUnitTest/xUnitTest.csproj -c Release --no-build
 ```
 
-The tests use xUnit v3 on Microsoft.Testing.Platform; `dotnet run --project xUnitTest/xUnitTest.csproj -c Release --no-build -- --help` lists their options.
-One test allocates about 2 GB and is skipped by default. Add `--explicit on` to the test command to include it, or `--explicit only` to run it alone.
-To test the scalar fallbacks of the SIMD paths, set `DOTNET_EnableHWIntrinsic=0` in the environment.
-
-Collect line and branch coverage of `Arc.Collections.dll` into `TestResults/coverage.cobertura.xml` (the same command as CI):
+- The tests use xUnit v3 on Microsoft.Testing.Platform. One test allocates about 2 GB and is skipped; add `--explicit on` to include it.
+- Set the environment variable `DOTNET_EnableHWIntrinsic=0` to test the code paths without SIMD instructions.
+- To collect coverage into `TestResults/coverage.cobertura.xml`, as in CI:
 
 ```sh
 dotnet test --project xUnitTest/xUnitTest.csproj -c Release --no-build --coverage --coverage-settings xUnitTest/coverage.config --coverage-output-format cobertura --coverage-output coverage.cobertura.xml --results-directory TestResults
 ```
 
-## Performance
+### Performance
 
-The `Benchmark` project contains BenchmarkDotNet workloads. List them with `--list flat` and select them with `--filter`:
+The `Benchmark` project contains BenchmarkDotNet workloads. List them with `--list flat`, and select them with `--filter`:
 
 ```sh
 dotnet run --project Benchmark/Benchmark.csproj -c Release -- --filter "*OrderedPublicTest*"
 ```
 
-The results below (`OrderedPublicTest`) compare `OrderedSet<T>` with `System.Collections.Generic.SortedSet<T>`.
-They are historical: the runtime and hardware were not recorded, so they may not reflect current performance.
+These results compare `OrderedSet<T>` with `SortedSet<T>` for 100 elements. They are historical: the runtime and hardware were not recorded.
 
-| Method                      | Length    |                Mean |            Error |           StdDev |              Median |       Gen 0 |    Allocated |
-| --------------------------- | --------- | ------------------: | ---------------: | ---------------: | ------------------: | ----------: | -----------: |
-| **NewAndAdd_SortedSet**     | **100**   |     **4,160.11 ns** |    **16.214 ns** |    **22.730 ns** |     **4,157.33 ns** |  **1.0223** |   **4288 B** |
-| NewAndAdd_OrderedSet        | 100       |         3,384.44 ns |         8.101 ns |        12.126 ns |         3,384.49 ns |      1.4381 |       6024 B |
-| NewAndAdd2_SortedSet        | 100       |         8,709.41 ns |       151.310 ns |       221.788 ns |         8,551.29 ns |      1.8463 |       7776 B |
-| NewAndAdd2_OrderedSet       | 100       |         8,042.45 ns |        53.162 ns |        79.570 ns |         8,043.79 ns |      2.0599 |       8664 B |
-| AddRemove_SortedSet         | 100       |           422.21 ns |         0.637 ns |         0.934 ns |           421.94 ns |      0.0381 |        160 B |
-| AddRemove_OrderedSet        | 100       |           172.03 ns |         0.423 ns |         0.593 ns |           171.93 ns |      0.0534 |        224 B |
-| AddRemoveNode_OrderedSet    | 100       |           128.04 ns |         0.327 ns |         0.469 ns |           127.89 ns |      0.0534 |        224 B |
-| AddRemoveReuse_OrderedSet   | 100       |           118.24 ns |         0.239 ns |         0.335 ns |           118.13 ns |           - |            - |
-| AddRemoveReplace_OrderedSet | 100       |            11.76 ns |         0.211 ns |         0.289 ns |            11.54 ns |           - |            - |
-| Enumerate_SortedSet         | 100       |         1,664.30 ns |        17.294 ns |        25.349 ns |         1,682.97 ns |      0.0401 |        168 B |
-| Enumerate_OrderedSet        | 100       |         1,218.03 ns |         4.344 ns |         6.230 ns |         1,219.51 ns |      0.0114 |         48 B |
+| Method | Mean | Allocated |
+| --- | ---: | ---: |
+| NewAndAdd_SortedSet | 4,160.11 ns | 4288 B |
+| NewAndAdd_OrderedSet | 3,384.44 ns | 6024 B |
+| NewAndAdd2_SortedSet | 8,709.41 ns | 7776 B |
+| NewAndAdd2_OrderedSet | 8,042.45 ns | 8664 B |
+| AddRemove_SortedSet | 422.21 ns | 160 B |
+| AddRemove_OrderedSet | 172.03 ns | 224 B |
+| AddRemoveNode_OrderedSet | 128.04 ns | 224 B |
+| AddRemoveReuse_OrderedSet | 118.24 ns | - |
+| AddRemoveReplace_OrderedSet | 11.76 ns | - |
+| Enumerate_SortedSet | 1,664.30 ns | 168 B |
+| Enumerate_OrderedSet | 1,218.03 ns | 48 B |
 
-## License
+### Background
 
-Arc.Collections is released under the [MIT License](LICENSE).
+I know it's reinventing the wheel, but these classes are necessary for implementing [CrossLink](https://github.com/archi-Doc/CrossLink). And reinventing the wheel is kind of fun for me :)
+
+### Links and license
+
+- NuGet: [Arc.Collections](https://www.nuget.org/packages/Arc.Collections)
+- License: [MIT License](LICENSE)

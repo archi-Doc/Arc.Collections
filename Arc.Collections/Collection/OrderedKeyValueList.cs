@@ -18,17 +18,42 @@ using Arc.Collections.HotMethod;
 namespace Arc.Collections;
 
 /// <summary>
-/// Represents a sorted list of key-value pairs that allows duplicate keys.
-/// Dictionary-style lookup returns the first value for a key, while assignment adds a new entry.
+/// Key-value pairs sorted by key in two parallel arrays, with index access. Duplicate keys are allowed. Comparable to
+/// <see cref="SortedList{TKey, TValue}"/>, except that assignment adds an entry instead of replacing one.
 /// </summary>
-/// <typeparam name="TKey">The type of keys in the collection.</typeparam>
-/// <typeparam name="TValue">The type of values in the collection.</typeparam>
+/// <typeparam name="TKey">The type of keys in the list.</typeparam>
+/// <typeparam name="TValue">The type of values in the list.</typeparam>
 /// <remarks>
-/// Keys and values are stored in parallel arrays sorted by key: lookup is O(log n), while insertion and removal
-/// shift O(n) entries. <see cref="Add(TKey, TValue)"/> inserts an entry after existing entries with an equal key,
-/// so duplicates keep their insertion order; for copies, see
-/// <see cref="OrderedKeyValueList(IDictionary{TKey, TValue}, IComparer{TKey}?)"/>. Null keys are rejected.
+/// <b>Use when:</b> You need sorted pairs by index, compact storage, or an <see cref="IDictionary{TKey, TValue}"/> implementation. Insertion and
+/// removal shift elements, O(n); for frequent changes to large collections use <see cref="OrderedMap{TKey, TValue}"/> or
+/// <see cref="OrderedMultiMap{TKey, TValue}"/>.<br/>
+/// <b>Duplicate keys:</b> <see cref="Add(TKey, TValue)"/> and the indexer setter always add an entry, after the existing entries with that key.
+/// Neither replaces a value nor throws, including through <see cref="IDictionary{TKey, TValue}"/>. Single-entry members use the first entry with the
+/// key; <see cref="RangeOfKey(TKey)"/> returns all of them. To replace a value, remove the entry and add a new one.<br/>
+/// <b>Access by index:</b> Read <c>Keys[i]</c> and <c>Values[i]</c>; both views are live and read-only. The indexer of the list itself takes a
+/// key.<br/>
+/// <b>Order:</b> Ascending by <see cref="Comparer"/>. Keys are equal when the comparer returns 0; <c>Equals</c> is not used.<br/>
+/// <b>Null keys:</b> Rejected with <see cref="ArgumentNullException"/>.<br/>
+/// <b>Enumeration:</b> In sort order, without allocation when <c>foreach</c> is used on the concrete type. Advancing an enumerator after the list is
+/// modified throws <see cref="InvalidOperationException"/>.<br/>
+/// <b>Thread safety:</b> Concurrent reads are safe while no thread writes; otherwise, synchronize all access.
 /// </remarks>
+/// <example>
+/// <code>
+/// var list = new OrderedKeyValueList&lt;int, string&gt;();
+/// list.Add(2, "b");
+/// list.Add(1, "a");
+/// list[2] = "c"; // Adds a second entry with key 2.
+/// Console.WriteLine(list.Count); // 3
+/// Console.WriteLine(list[2]); // b (the first entry with key 2)
+///
+/// var (start, end) = list.RangeOfKey(2); // The half-open range [1, 3).
+/// for (var i = start; i &lt; end; i++)
+/// {
+///     Console.WriteLine(list.Values[i]); // b, c
+/// }
+/// </code>
+/// </example>
 public class OrderedKeyValueList<TKey, TValue> :
     IDictionary<TKey, TValue>, IDictionary, IReadOnlyDictionary<TKey, TValue>
     where TKey : notnull
@@ -79,13 +104,14 @@ public class OrderedKeyValueList<TKey, TValue> :
     public IComparer<TKey> Comparer { get; }
 
     /// <summary>
-    /// Gets the specialized search implementation for <typeparamref name="TKey"/>, or <see langword="null"/>
-    /// when none is available. One is resolved only when <see cref="Comparer"/> is <see cref="Comparer{T}.Default"/>.
+    /// Gets the specialized search the list uses for <typeparamref name="TKey"/>, or <see langword="null"/> when none is available. This is
+    /// informational; the list uses it automatically. One is resolved only when <see cref="Comparer"/> is <see cref="Comparer{T}.Default"/> and the
+    /// key type is supported by <see cref="HotMethodResolver"/>.
     /// </summary>
     public IHotMethod<TKey>? HotMethod { get; }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="OrderedKeyValueList{TKey, TValue}"/> class.
+    /// Initializes a new instance of the <see cref="OrderedKeyValueList{TKey, TValue}"/> class that is empty and uses the default comparer.
     /// </summary>
     public OrderedKeyValueList()
         : this(0, null)
@@ -93,9 +119,10 @@ public class OrderedKeyValueList<TKey, TValue> :
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="OrderedKeyValueList{TKey, TValue}"/> class.
+    /// Initializes a new instance of the <see cref="OrderedKeyValueList{TKey, TValue}"/> class that is empty, has the specified capacity, and uses
+    /// the default comparer.
     /// </summary>
-    /// <param name="capacity">The number of elements that the new list can initially store.</param>
+    /// <param name="capacity">The number of entries the list can hold before it grows.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="capacity"/> is negative.</exception>
     public OrderedKeyValueList(int capacity)
         : this(capacity, null)
@@ -103,19 +130,20 @@ public class OrderedKeyValueList<TKey, TValue> :
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="OrderedKeyValueList{TKey, TValue}"/> class.
+    /// Initializes a new instance of the <see cref="OrderedKeyValueList{TKey, TValue}"/> class that is empty and uses the specified comparer.
     /// </summary>
-    /// <param name="comparer">The comparer to use for comparing keys, or <see langword="null"/> to use <see cref="Comparer{T}.Default"/>.</param>
+    /// <param name="comparer">The comparer to use, or <see langword="null"/> for <see cref="Comparer{T}.Default"/>.</param>
     public OrderedKeyValueList(IComparer<TKey>? comparer)
         : this(0, comparer)
     {
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="OrderedKeyValueList{TKey, TValue}"/> class.
+    /// Initializes a new instance of the <see cref="OrderedKeyValueList{TKey, TValue}"/> class that is empty and has the specified capacity and
+    /// comparer.
     /// </summary>
-    /// <param name="capacity">The number of elements that the new list can initially store.</param>
-    /// <param name="comparer">The comparer to use for comparing keys, or <see langword="null"/> to use <see cref="Comparer{T}.Default"/>.</param>
+    /// <param name="capacity">The number of entries the list can hold before it grows.</param>
+    /// <param name="comparer">The comparer to use, or <see langword="null"/> for <see cref="Comparer{T}.Default"/>.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="capacity"/> is negative.</exception>
     public OrderedKeyValueList(int capacity, IComparer<TKey>? comparer)
     {
@@ -141,30 +169,32 @@ public class OrderedKeyValueList<TKey, TValue> :
     }
 
     /// <summary>
-    /// Initializes a new instance by copying the specified dictionary, using <see cref="Comparer{T}.Default"/>.
+    /// Initializes a new instance of the <see cref="OrderedKeyValueList{TKey, TValue}"/> class with the entries of a dictionary, sorted by the
+    /// default comparer.
     /// </summary>
-    /// <param name="dictionary">The dictionary to copy.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="dictionary"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException">Comparing keys failed while the entries were sorted, for example
-    /// because the keys are not comparable. The original exception is the <see cref="Exception.InnerException"/>.</exception>
-    /// <remarks>See <see cref="OrderedKeyValueList(IDictionary{TKey, TValue}, IComparer{TKey}?)"/>.</remarks>
+    /// <param name="dictionary">The dictionary to copy. If it is an <see cref="OrderedKeyValueList{TKey, TValue}"/> with a custom comparer, pass that
+    /// comparer to <see cref="OrderedKeyValueList(IDictionary{TKey, TValue}, IComparer{TKey}?)"/> instead; it is not taken over.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="dictionary"/> or one of its keys is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">Comparing keys failed while the entries were sorted, for example because the keys are not
+    /// comparable. The original exception is the <see cref="Exception.InnerException"/>.</exception>
     public OrderedKeyValueList(IDictionary<TKey, TValue> dictionary)
         : this(dictionary, null)
     {
     }
 
     /// <summary>
-    /// Initializes a new instance by copying the specified dictionary.
+    /// Initializes a new instance of the <see cref="OrderedKeyValueList{TKey, TValue}"/> class with the entries of a dictionary, sorted by the
+    /// specified comparer.
     /// </summary>
     /// <param name="dictionary">The dictionary to copy.</param>
-    /// <param name="comparer">The comparer to use for comparing keys, or <see langword="null"/> to use <see cref="Comparer{T}.Default"/>.</param>
+    /// <param name="comparer">The comparer to use, or <see langword="null"/> for <see cref="Comparer{T}.Default"/>.</param>
     /// <exception cref="ArgumentNullException"><paramref name="dictionary"/> or one of its keys is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException">Comparing keys failed while the entries were sorted, for example
-    /// because the comparer threw or the keys are not comparable. The original exception is the
-    /// <see cref="Exception.InnerException"/>; <see cref="Add(TKey, TValue)"/> would throw it directly.</exception>
-    /// <remarks>Copying another <see cref="OrderedKeyValueList{TKey, TValue}"/> with the same comparer instance preserves
-    /// duplicate order and does not sort the entries again. Otherwise the entries are sorted, and the relative
-    /// order of entries with equal keys is unspecified.</remarks>
+    /// <exception cref="InvalidOperationException">Comparing keys failed while the entries were sorted, for example because the comparer threw or the
+    /// keys are not comparable. The original exception is the <see cref="Exception.InnerException"/>.</exception>
+    /// <remarks>
+    /// Copying another <see cref="OrderedKeyValueList{TKey, TValue}"/> with the same comparer instance preserves the order of duplicate keys without
+    /// sorting again. Otherwise, the relative order of entries with equal keys is unspecified.
+    /// </remarks>
     public OrderedKeyValueList(IDictionary<TKey, TValue> dictionary, IComparer<TKey>? comparer)
         : this(dictionary is null ? 0 : dictionary.Count, comparer)
     {
@@ -255,12 +285,13 @@ public class OrderedKeyValueList<TKey, TValue> :
     }
 
     /// <summary>
-    /// Gets the number of elements in the collection.
+    /// Gets the number of entries in the list, including those with duplicate keys.
     /// </summary>
     public int Count => this.size;
 
     /// <summary>
-    /// Gets a live, read-only, index-accessible view of the keys in sort order, including duplicates.
+    /// Gets the keys in sort order, one per entry (duplicates are repeated). The list is a live, read-only view: <c>Keys[i]</c> and <c>Values[i]</c>
+    /// belong to the same entry.
     /// </summary>
     public IList<TKey> Keys => this.GetKeyListHelper();
 
@@ -271,7 +302,7 @@ public class OrderedKeyValueList<TKey, TValue> :
     IEnumerable<TKey> IReadOnlyDictionary<TKey, TValue>.Keys => this.GetKeyListHelper();
 
     /// <summary>
-    /// Gets a live, read-only, index-accessible view of the values, ordered by their keys.
+    /// Gets the values, ordered by their keys. The list is a live, read-only view: <c>Keys[i]</c> and <c>Values[i]</c> belong to the same entry.
     /// </summary>
     public IList<TValue> Values => this.GetValueListHelper();
 
@@ -292,13 +323,15 @@ public class OrderedKeyValueList<TKey, TValue> :
     object ICollection.SyncRoot => this;
 
     /// <summary>
-    /// Searches for the specified key.
+    /// Searches for the first entry with the specified key. O(log n).
     /// </summary>
     /// <param name="key">The key to search for.</param>
-    /// <returns>
-    /// The index of the first matching key, or the bitwise complement of the insertion index if no match exists.
-    /// </returns>
+    /// <returns>The index of the first match. If there is none, a negative number: the bitwise complement (<c>~</c>) of the index at which
+    /// <paramref name="key"/> would be inserted.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
+    /// <remarks>
+    /// Use <see cref="IndexOfKey(TKey)"/> when only -1 is needed for a missing key.
+    /// </remarks>
     public int BinarySearch(TKey key)
     {
         if (key is null)
@@ -310,10 +343,10 @@ public class OrderedKeyValueList<TKey, TValue> :
     }
 
     /// <summary>
-    /// Gets the index of the first entry whose key is equal to or greater than the specified key.
+    /// Gets the index of the first entry whose key is greater than or equal to the specified key. O(log n).
     /// </summary>
-    /// <param name="key">The key to search for.</param>
-    /// <returns>The index, or -1 if every key is less than <paramref name="key"/>.</returns>
+    /// <param name="key">The key to search for. It does not have to exist in the list.</param>
+    /// <returns>The index, or -1 if every key is less than <paramref name="key"/> or the list is empty.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     public int GetLowerBound(TKey key)
     {
@@ -327,10 +360,10 @@ public class OrderedKeyValueList<TKey, TValue> :
     }
 
     /// <summary>
-    /// Gets the index of the last entry whose key is equal to or less than the specified key.
+    /// Gets the index of the last entry whose key is less than or equal to the specified key. O(log n).
     /// </summary>
-    /// <param name="key">The key to search for.</param>
-    /// <returns>The index, or -1 if every key is greater than <paramref name="key"/>.</returns>
+    /// <param name="key">The key to search for. It does not have to exist in the list.</param>
+    /// <returns>The index (inclusive), or -1 if every key is greater than <paramref name="key"/> or the list is empty.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     public int GetUpperBound(TKey key)
     {
@@ -343,8 +376,8 @@ public class OrderedKeyValueList<TKey, TValue> :
     }
 
     /// <summary>
-    /// Adds a key-value pair, keeping the list sorted.
-    /// Entries with an equal key are inserted after the existing ones.
+    /// Adds an entry at its sorted position, after any entries with an equal key. An existing key neither throws nor has its value replaced. O(log n)
+    /// comparisons and O(n) moves.
     /// </summary>
     /// <param name="key">The key to add.</param>
     /// <param name="value">The value to add.</param>
@@ -523,9 +556,9 @@ public class OrderedKeyValueList<TKey, TValue> :
     }
 
     /// <summary>
-    /// Returns an enumerator that iterates through the collection.
+    /// Returns a struct enumerator over the key-value pairs in sort order, for use by <c>foreach</c>.
     /// </summary>
-    /// <returns>An enumerator for the collection.</returns>
+    /// <returns>An enumerator positioned before the first entry.</returns>
     public Enumerator GetEnumerator()
         => new(this, Enumerator.KeyValuePair);
 
@@ -539,13 +572,14 @@ public class OrderedKeyValueList<TKey, TValue> :
         => new Enumerator(this, Enumerator.KeyValuePair);
 
     /// <summary>
-    /// Gets the value of the first entry with the specified key, or adds a new entry.
-    /// The setter always adds an entry, because duplicate keys are allowed.
+    /// Gets the value of the first entry with the specified key. The setter always adds an entry, like <see cref="Add(TKey, TValue)"/>; it never
+    /// replaces a value.
     /// </summary>
-    /// <param name="key">The key of the entry.</param>
+    /// <param name="key">The key of the entry. This is not an index; use <c>Values[i]</c> for access by index.</param>
     /// <returns>The value of the first entry with <paramref name="key"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
-    /// <exception cref="KeyNotFoundException">The key does not exist (getter only).</exception>
+    /// <exception cref="KeyNotFoundException">The key does not exist (getter only). Use <see cref="TryGetValue(TKey, out TValue)"/> to test instead
+    /// of throwing.</exception>
     public TValue this[TKey key]
     {
         get
@@ -593,10 +627,10 @@ public class OrderedKeyValueList<TKey, TValue> :
     }
 
     /// <summary>
-    /// Returns the index of the first entry with the specified key.
+    /// Finds the first entry with the specified key. O(log n).
     /// </summary>
     /// <param name="key">The key to locate.</param>
-    /// <returns>The first matching index, or -1 if the key is not found.</returns>
+    /// <returns>The zero-based index of the first match, or -1 if the key is not found.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     public int IndexOfKey(TKey key)
     {
@@ -610,12 +644,11 @@ public class OrderedKeyValueList<TKey, TValue> :
     }
 
     /// <summary>
-    /// Returns the half-open range containing all entries with the specified key.
+    /// Gets the range of all entries with the specified key. O(log n).
     /// </summary>
     /// <param name="key">The key to locate.</param>
-    /// <returns>
-    /// A range in the form [Start, End), or (-1, -1) if the key is not found.
-    /// </returns>
+    /// <returns>The half-open range [<c>Start</c>, <c>End</c>), so that <c>End - Start</c> is the number of matches, or (-1, -1) if the key is not
+    /// found.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     public (int Start, int End) RangeOfKey(TKey key)
     {
@@ -820,10 +853,10 @@ public class OrderedKeyValueList<TKey, TValue> :
     }
 
     /// <summary>
-    /// Ensures that the capacity is at least the specified value.
+    /// Reserves space for at least the specified number of entries, for example before a batch of additions.
     /// </summary>
-    /// <param name="capacity">The minimum capacity to ensure.</param>
-    /// <returns>The current capacity, which is at least <paramref name="capacity"/>.</returns>
+    /// <param name="capacity">The minimum capacity, counting the entries already in the list.</param>
+    /// <returns>The capacity after the call, which is at least <paramref name="capacity"/>.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="capacity"/> is negative.</exception>
     public int EnsureCapacity(int capacity)
     {
@@ -841,7 +874,7 @@ public class OrderedKeyValueList<TKey, TValue> :
     }
 
     /// <summary>
-    /// Sets the capacity to the actual number of entries, if that is less than 90% of the current capacity.
+    /// Releases unused capacity by reallocating the arrays to <see cref="Count"/> entries. Does nothing if the list is at least 90% full.
     /// </summary>
     public void TrimExcess()
     {
@@ -1232,7 +1265,7 @@ public class OrderedKeyValueList<TKey, TValue> :
     #region Enumerator
 
     /// <summary>
-    /// Enumerates the elements of an <see cref="OrderedKeyValueList{TKey, TValue}"/>.
+    /// Enumerates the key-value pairs of an <see cref="OrderedKeyValueList{TKey, TValue}"/> in sort order.
     /// </summary>
     public struct Enumerator : IEnumerator<KeyValuePair<TKey, TValue>>, IDictionaryEnumerator
     {

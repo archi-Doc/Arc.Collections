@@ -17,26 +17,57 @@ namespace Arc.Collections;
 #pragma warning disable SA1642 // Constructor summary documentation should begin with standard text
 
 /// <summary>
-/// Represents a hash map that supports null keys and optional duplicate keys.<br/>
-/// Node indexes remain stable while nodes are active, including across resizing.<br/>
-/// Removed node indexes may be reused.
+/// A hash map with stable node indexes, null keys, optional duplicate keys, and a custom comparer. Comparable to
+/// <see cref="Dictionary{TKey, TValue}"/>.
 /// </summary>
-/// <typeparam name="TKey">The type of keys in the collection.</typeparam>
-/// <typeparam name="TValue">The type of values in the collection.</typeparam>
+/// <typeparam name="TKey">The type of keys in the map.</typeparam>
+/// <typeparam name="TValue">The type of values in the map.</typeparam>
 /// <remarks>
-/// Null keys are kept in a separate chain and are never passed to the comparer.
-/// Enumeration order is unspecified, and so is the order in which nodes with duplicate keys are found.<br/>
-/// Enumerators detect modifications made through any member except the unsafe ones:
-/// <see cref="UnsafeChangeValue(int, TValue)"/> and writes to the array returned by <see cref="UnsafeGetNodes"/>.
-/// All access requires external synchronization when a writer is present.
+/// <b>Use when:</b> You need any of the features above. For unique non-null keys with the default comparer,
+/// <see cref="UnorderedMapSlim{TKey, TValue}"/> is more compact. Use <see cref="OrderedMap{TKey, TValue}"/> for sorted keys and
+/// <see cref="Utf16UnorderedMap{TValue}"/> or <see cref="Utf8UnorderedMap{TValue}"/> for lookups by character or byte spans.<br/>
+/// <b>Existing keys:</b> <see cref="Add(TKey, TValue)"/> keeps the stored value and reports <c>NewlyAdded == false</c>; the indexer setter replaces
+/// the value.<br/>
+/// <b>Duplicate keys:</b> Allowed only when the map is created with <c>allowDuplicates: true</c>. <see cref="Add(TKey, TValue)"/> then always adds an
+/// entry, and single-entry members (<see cref="TryGetValue(TKey, out TValue)"/>, <see cref="Remove(TKey)"/>, the indexer) act on one matching entry,
+/// which one is unspecified. Use <see cref="EnumerateValues(TKey)"/> or <see cref="EnumerateNodes(TKey)"/> to visit all of them.<br/>
+/// <b>Null keys:</b> Supported, and never passed to the comparer.<br/>
+/// <b>Node indexes:</b> The index returned by <see cref="Add(TKey, TValue)"/> or <see cref="FindFirstNode(TKey)"/> identifies its entry until the
+/// entry is removed, even when the map grows. After removal, the index can be reused by a later entry; <see cref="Clear"/> invalidates every
+/// index.<br/>
+/// <b>Enumeration:</b> In unspecified order, without allocation when <c>foreach</c> is used on the concrete type. Advancing an enumerator after the
+/// map is modified throws <see cref="InvalidOperationException"/>; <see cref="UnsafeChangeValue(int, TValue)"/> and writes to the array returned by
+/// <see cref="UnsafeGetNodes"/> do not count as modifications.<br/>
+/// <b>Thread safety:</b> Concurrent reads are safe while no thread writes; otherwise, synchronize all access.
 /// </remarks>
+/// <example>
+/// <code>
+/// var map = new UnorderedMap&lt;string, int&gt;();
+/// var (index, added) = map.Add("a", 1); // added == true
+/// map.Add("b", 2);
+/// map["a"] = 10; // Replaces the value; map.Add("a", ...) would keep it.
+///
+/// map.SetNodeValue(index, 11); // Direct access by node index, without hashing the key.
+/// Console.WriteLine(map["a"]); // 11
+/// map.RemoveNode(index); // The index is now invalid.
+///
+/// var multi = new UnorderedMap&lt;string, int&gt;(allowDuplicates: true);
+/// multi.Add("x", 1);
+/// multi.Add("x", 2);
+/// foreach (var value in multi.EnumerateValues("x"))
+/// {
+///     Console.WriteLine(value); // 1 and 2, in unspecified order.
+/// }
+/// </code>
+/// </example>
 public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>>
 {
     private const int MinimumCapacity = 4;
     private const int MaximumCapacity = 1 << 30;
 
     /// <summary>
-    /// Represents a node in the map.
+    /// A slot of the internal node array returned by <see cref="UnsafeGetNodes"/>. It holds an entry only while <see cref="IsInUse"/> returns
+    /// <see langword="true"/>.
     /// </summary>
     public struct Node
     {
@@ -54,17 +85,16 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
 #pragma warning restore SA1307 // Accessible fields should begin with upper-case letter
 
         /// <summary>
-        /// Determines whether the node currently holds an element.<br/>
-        /// The result is meaningful only for slots below the slot count returned by <see cref="UnsafeGetNodes"/>.
+        /// Determines whether the slot currently holds an entry. Meaningful only below the slot count returned by <see cref="UnsafeGetNodes"/>.
         /// </summary>
-        /// <returns><see langword="true"/> if the node is in use; otherwise, <see langword="false"/>.</returns>
+        /// <returns><see langword="true"/> if the slot holds an entry; <see langword="false"/> if its entry was removed.</returns>
         public readonly bool IsInUse() => this.previous != UnusedMarker;
 
         /// <summary>
-        /// Determines whether the node has been removed.<br/>
-        /// The result is meaningful only for slots below the slot count returned by <see cref="UnsafeGetNodes"/>.
+        /// Determines whether the entry in the slot was removed; the opposite of <see cref="IsInUse"/>. Meaningful only below the slot count returned
+        /// by <see cref="UnsafeGetNodes"/>.
         /// </summary>
-        /// <returns><see langword="true"/> if the node is unused; otherwise, <see langword="false"/>.</returns>
+        /// <returns><see langword="true"/> if the entry was removed; otherwise, <see langword="false"/>.</returns>
         public readonly bool IsUnused() => this.previous == UnusedMarker;
 
         /// <summary>
@@ -95,7 +125,7 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     private int nullList;
 
     /// <summary>
-    /// Initializes an empty map.
+    /// Initializes an empty map with the default comparer that does not allow duplicate keys.
     /// </summary>
     public UnorderedMap()
         : this(0, null, false)
@@ -105,7 +135,7 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     /// <summary>
     /// Initializes an empty map with the specified capacity.
     /// </summary>
-    /// <param name="capacity">The initial node capacity, rounded up to a power of two (at least 4).</param>
+    /// <param name="capacity">The number of entries the map can hold before it grows, rounded up to a power of two (at least 4).</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="capacity"/> is negative or greater than 2^30.</exception>
     public UnorderedMap(int capacity)
         : this(capacity, null, false)
@@ -115,16 +145,16 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     /// <summary>
     /// Initializes an empty map with the specified comparer.
     /// </summary>
-    /// <param name="comparer">The comparer to use, or <see langword="null"/> for the default comparer.</param>
+    /// <param name="comparer">The comparer to use, or <see langword="null"/> for <see cref="EqualityComparer{T}.Default"/>.</param>
     public UnorderedMap(IEqualityComparer<TKey>? comparer)
         : this(0, comparer, false)
     {
     }
 
     /// <summary>
-    /// Initializes an empty map with the specified duplicate-key behavior.
+    /// Initializes an empty map and selects whether duplicate keys are allowed.
     /// </summary>
-    /// <param name="allowDuplicates"><see langword="true"/> to allow duplicate keys.</param>
+    /// <param name="allowDuplicates"><see langword="true"/> to let <see cref="Add(TKey, TValue)"/> store several entries with the same key.</param>
     public UnorderedMap(bool allowDuplicates)
         : this(0, null, allowDuplicates)
     {
@@ -133,8 +163,8 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     /// <summary>
     /// Initializes an empty map with the specified capacity and comparer.
     /// </summary>
-    /// <param name="capacity">The initial node capacity, rounded up to a power of two (at least 4).</param>
-    /// <param name="comparer">The comparer to use, or <see langword="null"/> for the default comparer.</param>
+    /// <param name="capacity">The number of entries the map can hold before it grows, rounded up to a power of two (at least 4).</param>
+    /// <param name="comparer">The comparer to use, or <see langword="null"/> for <see cref="EqualityComparer{T}.Default"/>.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="capacity"/> is negative or greater than 2^30.</exception>
     public UnorderedMap(int capacity, IEqualityComparer<TKey>? comparer)
         : this(capacity, comparer, false)
@@ -142,10 +172,10 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     }
 
     /// <summary>
-    /// Initializes an empty map with the specified capacity and duplicate-key behavior.
+    /// Initializes an empty map with the specified capacity and selects whether duplicate keys are allowed.
     /// </summary>
-    /// <param name="capacity">The initial node capacity, rounded up to a power of two (at least 4).</param>
-    /// <param name="allowDuplicates"><see langword="true"/> to allow duplicate keys.</param>
+    /// <param name="capacity">The number of entries the map can hold before it grows, rounded up to a power of two (at least 4).</param>
+    /// <param name="allowDuplicates"><see langword="true"/> to let <see cref="Add(TKey, TValue)"/> store several entries with the same key.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="capacity"/> is negative or greater than 2^30.</exception>
     public UnorderedMap(int capacity, bool allowDuplicates)
         : this(capacity, null, allowDuplicates)
@@ -153,11 +183,11 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     }
 
     /// <summary>
-    /// Initializes an empty map with the specified capacity, comparer, and duplicate-key behavior.
+    /// Initializes an empty map with the specified capacity and comparer, and selects whether duplicate keys are allowed.
     /// </summary>
-    /// <param name="capacity">The initial node capacity, rounded up to a power of two (at least 4).</param>
-    /// <param name="comparer">The comparer to use, or <see langword="null"/> for the default comparer.</param>
-    /// <param name="allowDuplicates"><see langword="true"/> to allow duplicate keys.</param>
+    /// <param name="capacity">The number of entries the map can hold before it grows, rounded up to a power of two (at least 4).</param>
+    /// <param name="comparer">The comparer to use, or <see langword="null"/> for <see cref="EqualityComparer{T}.Default"/>.</param>
+    /// <param name="allowDuplicates"><see langword="true"/> to let <see cref="Add(TKey, TValue)"/> store several entries with the same key.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="capacity"/> is negative or greater than 2^30.</exception>
     public UnorderedMap(int capacity, IEqualityComparer<TKey>? comparer, bool allowDuplicates)
     {
@@ -168,12 +198,12 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     }
 
     /// <summary>
-    /// Gets the number of elements in the map.
+    /// Gets the number of entries in the map, including those with duplicate keys.
     /// </summary>
     public int Count => this.nodeCount - this.freeCount;
 
     /// <summary>
-    /// Gets the number of allocated node slots. It doubles when an element is added while all slots are in use.
+    /// Gets the number of entries the map can hold before it grows. It doubles when an entry is added to a full map, and never shrinks.
     /// </summary>
     public int Capacity => this.nodes.Length;
 
@@ -189,7 +219,8 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     public bool AllowDuplicates { get; }
 
     /// <summary>
-    /// Gets an allocation-free enumerable over the keys.
+    /// Gets the keys in unspecified order, one per entry, as a struct for <c>foreach</c>. It is a live view, not a snapshot or an
+    /// <see cref="ICollection{T}"/>.
     /// </summary>
     public KeyEnumerable Keys
     {
@@ -198,7 +229,7 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     }
 
     /// <summary>
-    /// Gets an allocation-free enumerable over the values.
+    /// Gets the values in unspecified order, as a struct for <c>foreach</c>. It is a live view, not a snapshot or an <see cref="ICollection{T}"/>.
     /// </summary>
     public ValueEnumerable Values
     {
@@ -207,11 +238,15 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     }
 
     /// <summary>
-    /// Gets or sets the value associated with the specified key.<br/>
-    /// The getter reads, and the setter updates, the first matching node found; the setter adds a node when none matches.
+    /// Gets or sets the value associated with the specified key. The setter adds the key if it is missing, and otherwise replaces its value.
     /// </summary>
     /// <param name="key">The key, which may be <see langword="null"/>.</param>
-    /// <exception cref="KeyNotFoundException">The property is retrieved and <paramref name="key"/> is not found.</exception>
+    /// <returns>The value of the entry with <paramref name="key"/>.</returns>
+    /// <exception cref="KeyNotFoundException">The key does not exist (getter only). Use <see cref="TryGetValue(TKey, out TValue)"/> to test instead
+    /// of throwing.</exception>
+    /// <remarks>
+    /// When duplicate keys exist, the getter reads and the setter replaces one matching entry; which one is unspecified.
+    /// </remarks>
     public TValue this[TKey? key]
     {
         get
@@ -232,24 +267,25 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     }
 
     /// <summary>
-    /// Gets direct access to the internal node array.<br/>
-    /// Inspect only indexes below the returned slot count, and use <see cref="Node.IsInUse"/> to skip removed nodes.
-    /// The array may be replaced when the map is resized; do not hold it across mutations.
+    /// Gets the internal node array, for iteration without an enumerator.
     /// </summary>
-    /// <returns>
-    /// The internal node array and the slot count: the number of slots used since the map was created or last cleared, including removed ones.
-    /// Slots at or above this count hold no elements.
-    /// </returns>
+    /// <returns><c>Nodes</c>: the internal array. <c>SlotCount</c>: the number of slots to inspect, including those of removed entries.</returns>
+    /// <remarks>
+    /// Visit only indexes below <c>SlotCount</c> and skip slots for which <see cref="Node.IsInUse"/> returns <see langword="false"/>. Do not keep the
+    /// array after adding an entry: growing the map replaces it.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public (Node[] Nodes, int SlotCount) UnsafeGetNodes()
         => (this.nodes, this.nodeCount);
 
     /// <summary>
-    /// Adds an element. When duplicate keys are disabled and the key already exists, returns the existing node, which keeps its value.
+    /// Adds an entry. If the key already exists and duplicate keys are not allowed, the existing entry keeps its value; use the indexer to replace
+    /// it.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <param name="value">The value.</param>
-    /// <returns>The node index, and a flag that is <see langword="true"/> when the element was newly added.</returns>
+    /// <param name="key">The key, which may be <see langword="null"/>.</param>
+    /// <param name="value">The value. It is ignored when the entry is not added.</param>
+    /// <returns><c>NodeIndex</c>: the index of the new entry, or of the existing entry with <paramref name="key"/>. <c>NewlyAdded</c>:
+    /// <see langword="true"/> if the entry was added.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public (int NodeIndex, bool NewlyAdded) Add(TKey? key, TValue value)
         => this.Probe(key, value);
@@ -264,12 +300,11 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
         => this.FindFirstNode(key) >= 0;
 
     /// <summary>
-    /// Determines whether a node with the specified key and value exists.<br/>
-    /// Values are compared with <see cref="EqualityComparer{T}.Default"/>.
+    /// Determines whether the map contains an entry with the specified key and value.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <param name="value">The value.</param>
-    /// <returns><see langword="true"/> if the element is found; otherwise, <see langword="false"/>.</returns>
+    /// <param name="key">The key, which may be <see langword="null"/>.</param>
+    /// <param name="value">The value to match, using <see cref="EqualityComparer{T}.Default"/>.</param>
+    /// <returns><see langword="true"/> if the entry is found; otherwise, <see langword="false"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Contains(TKey? key, TValue value)
         => this.FindNode(key, value) >= 0;
@@ -318,10 +353,10 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     }
 
     /// <summary>
-    /// Attempts to get the value associated with the specified key.
+    /// Attempts to get the value associated with the specified key. When duplicate keys exist, one matching entry is used; which one is unspecified.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <param name="value">When this method returns, the value of the first matching node found, if any; otherwise, the default value.</param>
+    /// <param name="key">The key, which may be <see langword="null"/>.</param>
+    /// <param name="value">When this method returns, the value of the matching entry; otherwise, the default value.</param>
     /// <returns><see langword="true"/> if the key was found; otherwise, <see langword="false"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetValue(TKey? key, [MaybeNullWhen(false)] out TValue value)
@@ -387,10 +422,10 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     }
 
     /// <summary>
-    /// Finds the first node with the specified key.
+    /// Finds the node index of an entry with the specified key. When duplicate keys exist, which entry is found is unspecified.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <returns>The node index, or -1 if not found.</returns>
+    /// <param name="key">The key, which may be <see langword="null"/>.</param>
+    /// <returns>The node index, or -1 if the key is not found.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int FindFirstNode(TKey? key)
     {
@@ -443,12 +478,11 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     }
 
     /// <summary>
-    /// Finds the first node with the specified key and value.<br/>
-    /// Values are compared with <see cref="EqualityComparer{T}.Default"/>.
+    /// Finds the node index of an entry with the specified key and value.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <param name="value">The value.</param>
-    /// <returns>The node index, or -1 if not found.</returns>
+    /// <param name="key">The key, which may be <see langword="null"/>.</param>
+    /// <param name="value">The value to match, using <see cref="EqualityComparer{T}.Default"/>.</param>
+    /// <returns>The node index, or -1 if the entry is not found.</returns>
     public int FindNode(TKey? key, TValue value)
     {
         var nodes = this.nodes;
@@ -518,10 +552,11 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     }
 
     /// <summary>
-    /// Removes the first element with the specified key.
+    /// Removes one entry with the specified key. When duplicate keys exist, which entry is removed is unspecified; call this method until it returns
+    /// <see langword="false"/> to remove all.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <returns><see langword="true"/> if an element was removed; otherwise, <see langword="false"/>.</returns>
+    /// <param name="key">The key, which may be <see langword="null"/>.</param>
+    /// <returns><see langword="true"/> if an entry was removed; otherwise, <see langword="false"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Remove(TKey? key)
     {
@@ -537,12 +572,11 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     }
 
     /// <summary>
-    /// Removes the first element with the specified key and value.<br/>
-    /// Values are compared with <see cref="EqualityComparer{T}.Default"/>.
+    /// Removes one entry with the specified key and value.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <param name="value">The value.</param>
-    /// <returns><see langword="true"/> if an element was removed; otherwise, <see langword="false"/>.</returns>
+    /// <param name="key">The key, which may be <see langword="null"/>.</param>
+    /// <param name="value">The value to match, using <see cref="EqualityComparer{T}.Default"/>.</param>
+    /// <returns><see langword="true"/> if an entry was removed; otherwise, <see langword="false"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Remove(TKey? key, TValue value)
     {
@@ -558,10 +592,10 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     }
 
     /// <summary>
-    /// Removes the specified node in O(1) time.
-    /// Does nothing when the index is out of range or the node is already unused.
+    /// Removes the entry at the specified node index, without hashing its key. Does nothing if the index is out of range or its entry was already
+    /// removed.
     /// </summary>
-    /// <param name="nodeIndex">The node index.</param>
+    /// <param name="nodeIndex">The node index of the entry. A later entry can reuse it, so do not keep it after this call.</param>
     public void RemoveNode(int nodeIndex)
     {
         if ((uint)nodeIndex >= (uint)this.nodeCount)
@@ -598,14 +632,12 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     }
 
     /// <summary>
-    /// Updates the key of the specified node while preserving its node index and value.
+    /// Changes the key of the entry at the specified node index, keeping its index and value.
     /// </summary>
-    /// <param name="nodeIndex">The node index.</param>
+    /// <param name="nodeIndex">The node index of the entry.</param>
     /// <param name="key">The new key, which may be <see langword="null"/>.</param>
-    /// <returns>
-    /// <see langword="true"/> if the key was changed; <see langword="false"/> if the node is not in use, the new key equals the current key,
-    /// or duplicate keys are disabled and another node already has the new key.
-    /// </returns>
+    /// <returns><see langword="true"/> if the key was changed; <see langword="false"/> if the index does not hold an entry, the new key equals the
+    /// current key, or duplicate keys are not allowed and another entry already has the new key.</returns>
     public bool SetNodeKey(int nodeIndex, TKey? key)
     {
         if ((uint)nodeIndex >= (uint)this.nodeCount)
@@ -683,11 +715,11 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     }
 
     /// <summary>
-    /// Updates the value of the specified node.
+    /// Changes the value of the entry at the specified node index. This invalidates outstanding enumerators.
     /// </summary>
-    /// <param name="nodeIndex">The node index.</param>
-    /// <param name="value">The value.</param>
-    /// <returns><see langword="true"/> if the node is active and the value was assigned; otherwise, <see langword="false"/>.</returns>
+    /// <param name="nodeIndex">The node index of the entry.</param>
+    /// <param name="value">The new value.</param>
+    /// <returns><see langword="true"/> if the value was changed; <see langword="false"/> if the index does not hold an entry.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool SetNodeValue(int nodeIndex, TValue value)
     {
@@ -703,17 +735,17 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     }
 
     /// <summary>
-    /// Changes a node value without validation or version tracking.<br/>
-    /// The caller must pass the index of a node in use; active enumerators are not invalidated.
+    /// Changes the value of the entry at the specified node index, without checking the index and without invalidating enumerators.
+    /// <see cref="SetNodeValue(int, TValue)"/> is the checked alternative.
     /// </summary>
-    /// <param name="nodeIndex">The node index.</param>
-    /// <param name="value">The value.</param>
+    /// <param name="nodeIndex">The node index of an existing entry.</param>
+    /// <param name="value">The new value.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void UnsafeChangeValue(int nodeIndex, TValue value)
         => this.nodes[nodeIndex].value = value;
 
     /// <summary>
-    /// Removes all elements from the map. The capacity is unchanged, and all node indexes become invalid.
+    /// Removes all entries and invalidates every node index. The capacity is unchanged.
     /// </summary>
     public void Clear()
     {
@@ -785,19 +817,23 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     }
 
     /// <summary>
-    /// Enumerates node indexes matching the specified key without allocation.
+    /// Enumerates the node indexes of all entries with the specified key, without allocation. The order is unspecified.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <returns>An allocation-free enumerable over the matching nodes.</returns>
+    /// <param name="key">The key, which may be <see langword="null"/>.</param>
+    /// <returns>A struct for <c>foreach</c>. It is empty if the key does not exist.</returns>
+    /// <remarks>
+    /// Modifying the map during the enumeration, including removing the current entry, makes the enumerator throw
+    /// <see cref="InvalidOperationException"/>.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public NodeEnumerable EnumerateNodes(TKey? key)
         => new(this, key);
 
     /// <summary>
-    /// Enumerates values matching the specified key without allocation.
+    /// Enumerates the values of all entries with the specified key, without allocation. The order is unspecified.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <returns>An allocation-free enumerable over the matching values.</returns>
+    /// <param name="key">The key, which may be <see langword="null"/>.</param>
+    /// <returns>A struct for <c>foreach</c>. It is empty if the key does not exist.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public MatchedValueEnumerable EnumerateValues(TKey? key)
         => new(this, key);
@@ -805,9 +841,9 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     #region Enumerator
 
     /// <summary>
-    /// Returns an allocation-free enumerator.
+    /// Returns a struct enumerator over the key-value pairs in unspecified order, for use by <c>foreach</c>.
     /// </summary>
-    /// <returns>An enumerator for the collection.</returns>
+    /// <returns>An enumerator positioned before the first entry.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Enumerator GetEnumerator() => new(this);
 
@@ -819,7 +855,7 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
         => new Enumerator(this);
 
     /// <summary>
-    /// Enumerates key/value pairs without allocation when used directly.
+    /// Enumerates the key-value pairs of an <see cref="UnorderedMap{TKey, TValue}"/> in unspecified order.
     /// </summary>
     public struct Enumerator : IEnumerator<KeyValuePair<TKey, TValue>>
     {
@@ -872,7 +908,8 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
         /// <summary>
         /// Advances the enumerator to the next element.
         /// </summary>
-        /// <returns><see langword="true"/> if the enumerator was advanced; otherwise, <see langword="false"/>.</returns>
+        /// <returns><see langword="true"/> if the enumerator was advanced; <see langword="false"/> if it passed the end.</returns>
+        /// <exception cref="InvalidOperationException">The map was modified after the enumerator was created.</exception>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool MoveNext()
         {
@@ -919,8 +956,11 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     }
 
     /// <summary>
-    /// Enumerates the keys in the map.
+    /// A live view of the keys in unspecified order. A key with several entries is repeated.
     /// </summary>
+    /// <remarks>
+    /// <c>foreach</c> over this struct does not allocate; enumerating through <see cref="IEnumerable{T}"/> (for example, with LINQ) boxes it.
+    /// </remarks>
     public readonly struct KeyEnumerable : IEnumerable<TKey>
     {
         private readonly UnorderedMap<TKey, TValue> map;
@@ -931,9 +971,9 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
         }
 
         /// <summary>
-        /// Returns an enumerator that iterates through the collection.
+        /// Returns a struct enumerator over the keys, for use by <c>foreach</c>.
         /// </summary>
-        /// <returns>An enumerator for the collection.</returns>
+        /// <returns>An enumerator positioned before the first key.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Enumerator GetEnumerator() => new(this.map);
 
@@ -993,7 +1033,8 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
             /// <summary>
             /// Advances the enumerator to the next element.
             /// </summary>
-            /// <returns><see langword="true"/> if the enumerator was advanced; otherwise, <see langword="false"/>.</returns>
+            /// <returns><see langword="true"/> if the enumerator was advanced; <see langword="false"/> if it passed the end.</returns>
+            /// <exception cref="InvalidOperationException">The map was modified after the enumerator was created.</exception>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public bool MoveNext()
             {
@@ -1041,8 +1082,11 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     }
 
     /// <summary>
-    /// Enumerates the values in the map.
+    /// A live view of the values in unspecified order.
     /// </summary>
+    /// <remarks>
+    /// <c>foreach</c> over this struct does not allocate; enumerating through <see cref="IEnumerable{T}"/> (for example, with LINQ) boxes it.
+    /// </remarks>
     public readonly struct ValueEnumerable : IEnumerable<TValue>
     {
         private readonly UnorderedMap<TKey, TValue> map;
@@ -1053,9 +1097,9 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
         }
 
         /// <summary>
-        /// Returns an enumerator that iterates through the collection.
+        /// Returns a struct enumerator over the values, for use by <c>foreach</c>.
         /// </summary>
-        /// <returns>An enumerator for the collection.</returns>
+        /// <returns>An enumerator positioned before the first value.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Enumerator GetEnumerator() => new(this.map);
 
@@ -1115,7 +1159,8 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
             /// <summary>
             /// Advances the enumerator to the next element.
             /// </summary>
-            /// <returns><see langword="true"/> if the enumerator was advanced; otherwise, <see langword="false"/>.</returns>
+            /// <returns><see langword="true"/> if the enumerator was advanced; <see langword="false"/> if it passed the end.</returns>
+            /// <exception cref="InvalidOperationException">The map was modified after the enumerator was created.</exception>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public bool MoveNext()
             {
@@ -1163,7 +1208,7 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     }
 
     /// <summary>
-    /// Enumerates node indexes matching a key.
+    /// The node indexes of the entries with one key. Returned by <see cref="EnumerateNodes(TKey)"/>.
     /// </summary>
     public readonly struct NodeEnumerable : IEnumerable<int>
     {
@@ -1177,9 +1222,9 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
         }
 
         /// <summary>
-        /// Returns an enumerator that iterates through the collection.
+        /// Returns a struct enumerator over the matching node indexes, for use by <c>foreach</c>.
         /// </summary>
-        /// <returns>An enumerator for the collection.</returns>
+        /// <returns>An enumerator positioned before the first node index.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Enumerator GetEnumerator() => new(this.map, this.key);
 
@@ -1254,7 +1299,8 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
             /// <summary>
             /// Advances the enumerator to the next element.
             /// </summary>
-            /// <returns><see langword="true"/> if the enumerator was advanced; otherwise, <see langword="false"/>.</returns>
+            /// <returns><see langword="true"/> if the enumerator was advanced; <see langword="false"/> if it passed the end.</returns>
+            /// <exception cref="InvalidOperationException">The map was modified after the enumerator was created.</exception>
             public bool MoveNext()
             {
                 if (this.version != this.map.version)
@@ -1377,7 +1423,7 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
     }
 
     /// <summary>
-    /// Enumerates values matching a key.
+    /// The values of the entries with one key. Returned by <see cref="EnumerateValues(TKey)"/>.
     /// </summary>
     public readonly struct MatchedValueEnumerable : IEnumerable<TValue>
     {
@@ -1391,9 +1437,9 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
         }
 
         /// <summary>
-        /// Returns an enumerator that iterates through the collection.
+        /// Returns a struct enumerator over the matching values, for use by <c>foreach</c>.
         /// </summary>
-        /// <returns>An enumerator for the collection.</returns>
+        /// <returns>An enumerator positioned before the first value.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Enumerator GetEnumerator() => new(this.map, this.key);
 
@@ -1430,7 +1476,8 @@ public class UnorderedMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>
             /// <summary>
             /// Advances the enumerator to the next element.
             /// </summary>
-            /// <returns><see langword="true"/> if the enumerator was advanced; otherwise, <see langword="false"/>.</returns>
+            /// <returns><see langword="true"/> if the enumerator was advanced; <see langword="false"/> if it passed the end.</returns>
+            /// <exception cref="InvalidOperationException">The map was modified after the enumerator was created.</exception>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public bool MoveNext()
                 => this.enumerator.MoveNext();

@@ -14,16 +14,32 @@ namespace Arc.Collections;
 #pragma warning disable SA1642 // Constructor summary documentation should begin with standard text
 
 /// <summary>
-/// Represents a collection of unique values maintained in sorted order.<br/>
-/// Uses <see cref="OrderedMap{TKey, TValue}"/> as the underlying Red-Black Tree.
+/// A sorted set of unique elements, backed by <see cref="OrderedMap{TKey, TValue}"/> (a red-black tree). Comparable to <see cref="SortedSet{T}"/>.
 /// </summary>
 /// <typeparam name="T">The type of elements in the set.</typeparam>
 /// <remarks>
-/// Adding an existing element leaves the set unchanged. Null elements are supported and ordered as in
-/// <see cref="OrderedMap{TKey, TValue}"/>.
-/// Active nodes passed to node operations must belong to this set; ownership is not checked.
-/// Advancing an enumerator after the set is modified throws <see cref="InvalidOperationException"/>.
+/// <b>Use when:</b> You need unique elements in sort order with O(log n) insertion and removal, neighbor navigation, or range queries. Use
+/// <see cref="OrderedMultiSet{T}"/> to keep duplicates and <see cref="UnorderedSet{T}"/> when order does not matter.<br/>
+/// <b>Existing elements:</b> Adding one leaves the set unchanged and returns <see langword="false"/>.<br/>
+/// <b>Order:</b> Ascending by <see cref="Comparer"/>, or descending when created with <c>reverse: true</c>. Elements are equal when the comparer
+/// returns 0; <c>Equals</c> is not used.<br/>
+/// <b>Null elements:</b> Supported, and ordered as null keys are in <see cref="OrderedMap{TKey, TValue}"/>.<br/>
+/// <b>Nodes:</b> The set exposes the nodes of its underlying map; the element is <see cref="OrderedMap{TKey, TValue}.Node.Key"/>, and the node value
+/// is unused. Pass only nodes of this set to node operations: ownership is not checked.<br/>
+/// <b>Set operations:</b> <c>UnionWith</c>, <c>IntersectWith</c>, and similar methods are not provided, and <see cref="ISet{T}"/> is not
+/// implemented.<br/>
+/// <b>Enumeration:</b> In sort order, without allocation when <c>foreach</c> is used on the concrete type. Advancing an enumerator after the set is
+/// modified throws <see cref="InvalidOperationException"/>.<br/>
+/// <b>Thread safety:</b> Concurrent reads are safe while no thread writes; otherwise, synchronize all access.
 /// </remarks>
+/// <example>
+/// <code>
+/// var set = new OrderedSet&lt;int&gt;(new[] { 3, 1, 2 });
+/// Console.WriteLine(set.Add(2)); // False: already present.
+/// Console.WriteLine(string.Join(", ", set)); // 1, 2, 3
+/// Console.WriteLine(set.GetLowerBound(2)!.Next!.Key); // 3
+/// </code>
+/// </example>
 public class OrderedSet<T> : IEnumerable<T>
 {
     private const byte DummyValue = 0;
@@ -31,7 +47,7 @@ public class OrderedSet<T> : IEnumerable<T>
     private readonly OrderedMap<T, byte> map;
 
     /// <summary>
-    /// Initializes an empty set.
+    /// Initializes an empty set that uses the default comparer.
     /// </summary>
     /// <param name="reverse"><see langword="true"/> to sort in descending order.</param>
     public OrderedSet(bool reverse = false)
@@ -42,17 +58,17 @@ public class OrderedSet<T> : IEnumerable<T>
     /// <summary>
     /// Initializes an empty set with the specified comparer.
     /// </summary>
-    /// <param name="comparer">The comparer to use, or <see langword="null"/> for the default comparer.</param>
-    /// <param name="reverse"><see langword="true"/> to sort in descending order.</param>
+    /// <param name="comparer">The comparer to use, or <see langword="null"/> for <see cref="Comparer{T}.Default"/>.</param>
+    /// <param name="reverse"><see langword="true"/> to sort in descending order, that is, in the reverse of the comparer's order.</param>
     public OrderedSet(IComparer<T>? comparer, bool reverse = false)
     {
         this.map = new OrderedMap<T, byte>(comparer, reverse);
     }
 
     /// <summary>
-    /// Initializes a set from the specified collection. Duplicate elements are ignored.
+    /// Initializes a set with the elements of a sequence, using the default comparer. Of equal elements, the first is kept.
     /// </summary>
-    /// <param name="collection">The collection whose elements are copied.</param>
+    /// <param name="collection">The elements to copy.</param>
     /// <param name="reverse"><see langword="true"/> to sort in descending order.</param>
     /// <exception cref="ArgumentNullException"><paramref name="collection"/> is <see langword="null"/>.</exception>
     public OrderedSet(IEnumerable<T> collection, bool reverse = false)
@@ -61,10 +77,10 @@ public class OrderedSet<T> : IEnumerable<T>
     }
 
     /// <summary>
-    /// Initializes a set from the specified collection and comparer. Duplicate elements are ignored.
+    /// Initializes a set with the elements of a sequence and the specified comparer. Of equal elements, the first is kept.
     /// </summary>
-    /// <param name="collection">The collection whose elements are copied.</param>
-    /// <param name="comparer">The comparer to use, or <see langword="null"/> for the default comparer.</param>
+    /// <param name="collection">The elements to copy.</param>
+    /// <param name="comparer">The comparer to use, or <see langword="null"/> for <see cref="Comparer{T}.Default"/>.</param>
     /// <param name="reverse"><see langword="true"/> to sort in descending order.</param>
     /// <exception cref="ArgumentNullException"><paramref name="collection"/> is <see langword="null"/>.</exception>
     public OrderedSet(IEnumerable<T> collection, IComparer<T>? comparer, bool reverse = false)
@@ -91,7 +107,7 @@ public class OrderedSet<T> : IEnumerable<T>
     public IComparer<T> Comparer => this.map.Comparer;
 
     /// <summary>
-    /// Gets a value indicating whether the collection is sorted in reverse order.
+    /// Gets a value indicating whether the set is sorted in descending order.
     /// </summary>
     public bool IsReversed => this.map.IsReversed;
 
@@ -114,30 +130,32 @@ public class OrderedSet<T> : IEnumerable<T>
     }
 
     /// <summary>
-    /// Adds an element to the set.
+    /// Adds an element if no equal element exists.
     /// </summary>
     /// <param name="item">The element.</param>
-    /// <returns><see langword="true"/> if the element was newly added; <see langword="false"/> if it already exists.</returns>
+    /// <returns><see langword="true"/> if the element was added; <see langword="false"/> if an equal element already exists (the stored element is
+    /// kept).</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Add(T item)
         => this.map.Add(item, DummyValue).NewlyAdded;
 
     /// <summary>
-    /// Adds an element if it does not already exist, and returns the node holding it.
+    /// Adds an element if no equal element exists, and returns the node that holds it.
     /// </summary>
     /// <param name="item">The element.</param>
-    /// <returns>The node holding the element, and a flag that is <see langword="true"/> when the node was newly added.</returns>
+    /// <returns><c>Node</c>: the new node, or the existing node with an equal element. <c>NewlyAdded</c>: <see langword="true"/> if the element was
+    /// added.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public (OrderedMap<T, byte>.Node Node, bool NewlyAdded) AddNode(T item)
         => this.map.Add(item, DummyValue);
 
     /// <summary>
-    /// Adds an element if it does not already exist, optionally reusing an unused node.
+    /// Adds an element if no equal element exists, storing it in an unused node instead of allocating one.
     /// </summary>
     /// <param name="item">The element.</param>
-    /// <param name="reuse">A node to hold the new element if it is unused; otherwise, a new node is allocated.
-    /// It is left untouched when the element already exists.</param>
-    /// <returns>The node holding the element, and a flag that is <see langword="true"/> when the node was newly added.</returns>
+    /// <param name="reuse">A removed node. If it is still in use, it is left untouched and a new node is allocated. It is also left untouched when
+    /// the element already exists.</param>
+    /// <returns><c>Node</c>: the node that holds the element. <c>NewlyAdded</c>: <see langword="true"/> if the element was added.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public (OrderedMap<T, byte>.Node Node, bool NewlyAdded) AddNode(T item, OrderedMap<T, byte>.Node reuse)
         => this.map.Add(item, DummyValue, reuse);
@@ -152,10 +170,10 @@ public class OrderedSet<T> : IEnumerable<T>
         => this.map.ContainsKey(item);
 
     /// <summary>
-    /// Finds the node containing the specified element.
+    /// Finds the node that holds the specified element.
     /// </summary>
     /// <param name="item">The element.</param>
-    /// <returns>The matching node, or <see langword="null"/> if not found.</returns>
+    /// <returns>The matching node, whose <c>Key</c> is the stored element, or <see langword="null"/> if not found.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public OrderedMap<T, byte>.Node? FindNode(T? item)
         => this.map.FindNode(item);
@@ -170,23 +188,26 @@ public class OrderedSet<T> : IEnumerable<T>
         => this.map.Remove(item);
 
     /// <summary>
-    /// Removes the specified node. An unused node is ignored.
+    /// Removes the specified node without searching for its element. An unused node is ignored.
     /// </summary>
-    /// <param name="node">The node.</param>
-    /// <remarks>The removed node becomes unused and can be reused with <see cref="AddNode(T, OrderedMap{T, byte}.Node)"/>.</remarks>
+    /// <param name="node">A node of this set. Ownership is not checked.</param>
+    /// <remarks>
+    /// The removed node becomes unused and can be reused with <see cref="AddNode(T, OrderedMap{T, byte}.Node)"/>.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void RemoveNode(OrderedMap<T, byte>.Node node)
         => this.map.RemoveNode(node);
 
     /// <summary>
-    /// Changes the element stored in an active node, keeping the same node object.
+    /// Replaces the element stored in an active node and moves the node to its new sort position, keeping the same node object.
     /// </summary>
-    /// <param name="node">The node.</param>
+    /// <param name="node">An active node of this set.</param>
     /// <param name="key">The new element.</param>
-    /// <returns><see langword="true"/> if the element was changed; <see langword="false"/> if the node is unused,
-    /// <paramref name="key"/> compares equal to the current element (the stored element is kept),
-    /// or another node already holds <paramref name="key"/>.</returns>
-    /// <remarks>If the comparer throws, the set is unchanged.</remarks>
+    /// <returns><see langword="true"/> if the element was changed; <see langword="false"/> if the node is unused, <paramref name="key"/> compares
+    /// equal to the current element (the stored element is kept), or another node already holds <paramref name="key"/>.</returns>
+    /// <remarks>
+    /// If the comparer throws, the set is unchanged.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool SetNodeKey(OrderedMap<T, byte>.Node node, T key)
         => this.map.SetNodeKey(node, key);
@@ -230,29 +251,33 @@ public class OrderedSet<T> : IEnumerable<T>
     }
 
     /// <summary>
-    /// Gets the first node equal to or after the specified value in sort order.
+    /// Gets the first node at or after the specified value in sort order. The value itself does not have to exist.
     /// </summary>
     /// <param name="value">The value.</param>
-    /// <returns>The first node at or after <paramref name="value"/> in sort order, or <see langword="null"/> if none exists.</returns>
+    /// <returns>In an ascending set, the node with the smallest element greater than or equal to <paramref name="value"/>; in a reversed set, the
+    /// node with the largest element less than or equal to <paramref name="value"/>. <see langword="null"/> if none exists.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public OrderedMap<T, byte>.Node? GetLowerBound(T? value)
         => this.map.GetLowerBound(value);
 
     /// <summary>
-    /// Gets the last node equal to or before the specified value in sort order.
+    /// Gets the last node at or before the specified value in sort order. The value itself does not have to exist.
     /// </summary>
     /// <param name="value">The value.</param>
-    /// <returns>The last node at or before <paramref name="value"/> in sort order, or <see langword="null"/> if none exists.</returns>
+    /// <returns>In an ascending set, the node with the largest element less than or equal to <paramref name="value"/>; in a reversed set, the node
+    /// with the smallest element greater than or equal to <paramref name="value"/>. <see langword="null"/> if none exists.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public OrderedMap<T, byte>.Node? GetUpperBound(T? value)
         => this.map.GetUpperBound(value);
 
     /// <summary>
-    /// Gets the nodes delimiting the inclusive range between two values in sort order.
+    /// Gets the first and last nodes of the inclusive range between two values. To visit the range, follow <c>Next</c> from <c>Lower</c> through
+    /// <c>Upper</c>.
     /// </summary>
     /// <param name="lower">The bound that comes first in sort order (the larger value when the set is reversed).</param>
     /// <param name="upper">The bound that comes last in sort order (the smaller value when the set is reversed).</param>
-    /// <returns>The first node at or after <paramref name="lower"/> and the last node at or before <paramref name="upper"/> in sort order, or <c>(null, null)</c> if the range is empty.</returns>
+    /// <returns><c>Lower</c>: the first node at or after <paramref name="lower"/>. <c>Upper</c>: the last node at or before <paramref name="upper"/>.
+    /// Both are <see langword="null"/> if the range is empty.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public (OrderedMap<T, byte>.Node? Lower, OrderedMap<T, byte>.Node? Upper) GetRange(T? lower, T? upper)
         => this.map.GetRange(lower, upper);
@@ -267,9 +292,9 @@ public class OrderedSet<T> : IEnumerable<T>
     #region Enumerator
 
     /// <summary>
-    /// Returns an allocation-free enumerator.
+    /// Returns a struct enumerator over the elements in sort order, for use by <c>foreach</c>.
     /// </summary>
-    /// <returns>An enumerator for the collection.</returns>
+    /// <returns>An enumerator positioned before the first element.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Enumerator GetEnumerator()
         => new(this.map);
@@ -315,7 +340,8 @@ public class OrderedSet<T> : IEnumerable<T>
         /// <summary>
         /// Advances the enumerator to the next element.
         /// </summary>
-        /// <returns><see langword="true"/> if the enumerator was advanced; otherwise, <see langword="false"/>.</returns>
+        /// <returns><see langword="true"/> if the enumerator was advanced; <see langword="false"/> if it passed the end.</returns>
+        /// <exception cref="InvalidOperationException">The set was modified after the enumerator was created.</exception>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool MoveNext()
             => this.enumerator.MoveNext();

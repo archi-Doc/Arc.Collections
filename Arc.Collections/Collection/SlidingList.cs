@@ -11,29 +11,45 @@ namespace Arc.Collections;
 #pragma warning disable SA1315 // Parameters should match inherited names (the IList<T> members take positions, not indexes)
 
 /// <summary>
-/// Represents an explicitly resizable ring buffer whose elements are identified by a <b>position</b>
-/// instead of a physical index.
+/// A ring buffer whose elements are addressed by a stable <b>position</b> instead of a zero-based index, and whose window slides forward as elements
+/// at the head are removed.
 /// </summary>
-/// <typeparam name="T">The type of the elements. Must be a reference type, because <see langword="null"/> is used internally to mark an empty slot.</typeparam>
+/// <typeparam name="T">The type of the elements. It must be a reference type, because <see langword="null"/> marks an empty slot.</typeparam>
 /// <remarks>
-/// A position is a 31-bit unsigned value (<c>0</c> to <see cref="int.MaxValue"/>) that increases as elements are
-/// added and wraps around to <c>0</c> after <see cref="int.MaxValue"/>. Positions returned by <see cref="Add(T)"/>
-/// remain valid until the element leaves the window, so they can be stored and used later as stable handles.<br/>
-/// The window of valid positions is <c>[<see cref="StartPosition"/>, StartPosition + <see cref="Capacity"/>)</c>, modulo 2^31.
-/// It advances when the elements at the head are removed (see <see cref="Slide"/>), which discards the
-/// positions that fall behind it.<br/>
-/// Removing an element from the middle leaves a hole. <see cref="UsedSlotCount"/> counts the slots in use including
-/// holes, whereas <see cref="ICollection{T}.Count"/> counts only the live elements; enumeration,
-/// <see cref="ToArray"/> and <see cref="CopyTo(T[], int)"/> skip holes.<br/>
-/// <b>Note:</b> because this class addresses elements by position, the whole <see cref="IList{T}"/> surface
-/// (<see cref="this[int]"/>, <see cref="IndexOf(T)"/>, <see cref="Insert(int, T)"/>, <see cref="RemoveAt(int)"/>)
-/// takes and returns positions rather than zero-based indexes. Code that indexes an <see cref="IList{T}"/> or
-/// <see cref="IReadOnlyList{T}"/> from <c>0</c> to <c>Count - 1</c>, including LINQ operators such as
-/// <c>First</c>, <c>Last</c>, <c>ElementAt</c>, <c>Skip</c> and <c>Select(...).ToArray()</c>, therefore returns wrong
-/// elements or throws unless <see cref="StartPosition"/> is <c>0</c> and there are no holes.
-/// Enumerate the list or call <see cref="ToArray"/> instead.<br/>
-/// Instance members are not thread-safe.
+/// <b>Use when:</b> Items are appended in order, looked up by the number <see cref="Add(T)"/> returned, and removed in roughly the same order, for
+/// example in the send window of a sequenced protocol. For a plain FIFO queue use <see cref="CircularQueue{T}"/> or <see cref="Queue{T}"/>.<br/>
+/// <b>Positions:</b> <see cref="Add(T)"/> returns the position of the new element, which identifies it until it is removed. Positions increase by one
+/// per element, from 0 to <see cref="int.MaxValue"/>, and then wrap around to 0. Valid positions are from <see cref="StartPosition"/> up to, but not
+/// including, <see cref="StartPosition"/> + <see cref="Capacity"/>, modulo 2^31.<br/>
+/// <b>Holes:</b> Removing the first element slides the window forward. Removing any other element leaves a hole that occupies a slot until the window
+/// slides past it. <see cref="UsedSlotCount"/> includes holes; enumeration, <see cref="ToArray"/>, and <c>CopyTo</c> skip them.<br/>
+/// <b>Full list:</b> The capacity does not grow automatically. <see cref="Add(T)"/> returns -1 when no slot is free; call <see cref="Resize(int)"/>
+/// to enlarge the list.<br/>
+/// <b>Number of elements:</b> <c>Count</c> is implemented explicitly: use <c>((ICollection&lt;T&gt;)list).Count</c> for the elements without
+/// holes.<br/>
+/// <b>IList members take positions:</b> This applies to the indexer, <see cref="IndexOf(T)"/>, <see cref="Insert(int, T)"/>, and
+/// <see cref="RemoveAt(int)"/>. <see cref="Insert(int, T)"/> overwrites a slot instead of shifting elements. Code that passes indexes from 0 to
+/// <c>Count - 1</c>, including LINQ operators such as <c>First</c>, <c>Last</c>, <c>ElementAt</c>, and <c>Skip</c>, returns wrong elements or throws
+/// unless <see cref="StartPosition"/> is 0 and there are no holes. Enumerate the list or call <see cref="ToArray"/> instead.<br/>
+/// <b>Null elements:</b> Rejected with <see cref="ArgumentNullException"/>.<br/>
+/// <b>Thread safety:</b> Concurrent reads are safe while no thread writes; otherwise, synchronize all access. <see cref="GetFirstOrDefault"/> is a
+/// write, because it can slide the window.
 /// </remarks>
+/// <example>
+/// <code>
+/// var window = new SlidingList&lt;string&gt;(3);
+/// var a = window.Add("a"); // 0
+/// var b = window.Add("b"); // 1
+/// window.Add("c"); // 2
+/// Console.WriteLine(window.Add("d")); // -1: the list is full.
+///
+/// window.TryRemoveAt(b); // Leaves a hole at position 1.
+/// window.TryRemoveAt(a); // Removes the head and slides past the hole.
+/// Console.WriteLine(window.StartPosition); // 2
+/// Console.WriteLine(window.Add("d")); // 3
+/// Console.WriteLine(window[3]); // d (the argument is a position)
+/// </code>
+/// </example>
 public class SlidingList<T> : IList<T>, IReadOnlyList<T>
     where T : class
 {
@@ -42,7 +58,8 @@ public class SlidingList<T> : IList<T>, IReadOnlyList<T>
     /// <summary>
     /// Initializes a new instance of the <see cref="SlidingList{T}"/> class with the specified capacity.
     /// </summary>
-    /// <param name="capacity">The maximum number of elements the list can hold. The capacity is fixed unless <see cref="Resize(int)"/> is called.</param>
+    /// <param name="capacity">The number of slots. The list does not grow automatically; use <see cref="Resize(int)"/> to change the
+    /// capacity.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="capacity"/> is negative.</exception>
     public SlidingList(int capacity)
     {
@@ -64,34 +81,33 @@ public class SlidingList<T> : IList<T>, IReadOnlyList<T>
     private int version;
 
     /// <summary>
-    /// Gets the position of the first slot in use, which is also the lower bound of the valid position window.
+    /// Gets the first valid position: that of the first slot in use, or, when no slot is in use, the position the next added element will receive.
     /// </summary>
-    /// <remarks>When <see cref="UsedSlotCount"/> is <c>0</c>, this is the position the next added element will receive.</remarks>
     public int StartPosition => this.startPosition;
 
     /// <summary>
-    /// Gets the position one past the last slot in use, that is, <see cref="StartPosition"/> + <see cref="UsedSlotCount"/> modulo 2^31.
+    /// Gets the position that <see cref="Add(T)"/> will return next if <see cref="CanAdd"/> is <see langword="true"/>: <see cref="StartPosition"/> +
+    /// <see cref="UsedSlotCount"/>, modulo 2^31.
     /// </summary>
-    /// <remarks>This is the position that <see cref="Add(T)"/> will return next, provided <see cref="CanAdd"/> is <see langword="true"/>.</remarks>
     public int EndPosition => PositionMask & (this.startPosition + this.consumed);
 
     /// <summary>
-    /// Gets the maximum number of elements that the <see cref="SlidingList{T}"/> can hold, and the size of the position window.
+    /// Gets the number of slots, which is the maximum number of elements and the size of the window of valid positions.
     /// </summary>
     public int Capacity => this.items.Length;
 
     /// <summary>
-    /// Gets the number of slots in use, counting both live elements and the holes left by removed elements.
+    /// Gets the number of slots in use, counting both elements and the holes left by removed elements. It never exceeds <see cref="Capacity"/>.
     /// </summary>
-    /// <remarks>This is the distance from <see cref="StartPosition"/> to <see cref="EndPosition"/>, and never exceeds <see cref="Capacity"/>.</remarks>
     public int UsedSlotCount => this.consumed;
 
     /// <summary>
-    /// Gets a value indicating whether the <see cref="SlidingList{T}"/> has a free slot, and therefore whether <see cref="Add(T)"/> will succeed.
+    /// Gets a value indicating whether a slot is free, that is, whether <see cref="Add(T)"/> will succeed.
     /// </summary>
-    /// <remarks>Holes do not count as free space. A hole is freed when it reaches the head of the window and
-    /// <see cref="Slide"/> passes over it (removing the element at <see cref="StartPosition"/> or calling
-    /// <see cref="GetFirstOrDefault"/> does this automatically), or by <see cref="Clear"/>.</remarks>
+    /// <remarks>
+    /// Holes are not free slots. They are released when the window slides past them (<see cref="Slide"/> does this, and so do removing the element at
+    /// <see cref="StartPosition"/> and <see cref="GetFirstOrDefault"/>), or by <see cref="Clear"/>.
+    /// </remarks>
     public bool CanAdd => this.consumed < this.items.Length;
 
     /// <summary>
@@ -107,12 +123,11 @@ public class SlidingList<T> : IList<T>, IReadOnlyList<T>
     #endregion
 
     /// <summary>
-    /// Drops any leading holes and returns the element at <see cref="StartPosition"/>, or <see langword="null"/> if there is no live element.
+    /// Gets the first element, after sliding the window past any leading holes.
     /// </summary>
-    /// <returns>The first live element, or <see langword="null"/> if there is none.</returns>
+    /// <returns>The first element, or <see langword="null"/> if the list has no elements.</returns>
     /// <remarks>
-    /// <b>This method is not read-only:</b> it calls <see cref="Slide"/> to drop any leading holes, which may
-    /// advance <see cref="StartPosition"/> and invalidate outstanding enumerators.
+    /// <b>This method can modify the list:</b> dropping leading holes advances <see cref="StartPosition"/> and invalidates enumerators.
     /// </remarks>
     public T? GetFirstOrDefault()
     {
@@ -126,10 +141,9 @@ public class SlidingList<T> : IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Copies the live elements to a new array, in order from <see cref="StartPosition"/>, skipping holes.
-    /// <br/>O(n) operation.
+    /// Copies the elements to a new array in position order, skipping holes. O(n).
     /// </summary>
-    /// <returns>A new array of length <see cref="ICollection{T}.Count"/>, or an empty array if there is no live element.</returns>
+    /// <returns>A new array with the elements, or an empty array if there are none. Array indexes do not correspond to positions.</returns>
     public T[] ToArray()
     {
         var count = this.count;
@@ -144,12 +158,11 @@ public class SlidingList<T> : IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Changes the <see cref="Capacity"/> of the <see cref="SlidingList{T}"/>, preserving the elements and their positions.
-    /// <br/>O(n) operation.
+    /// Changes the capacity, keeping every element and its position. O(n).
     /// </summary>
     /// <param name="capacity">The new capacity. It must be at least <see cref="UsedSlotCount"/>.</param>
-    /// <returns><see langword="true"/> if the capacity was changed or already equal to <paramref name="capacity"/>;
-    /// <see langword="false"/> if <paramref name="capacity"/> is smaller than <see cref="UsedSlotCount"/>, in which case the list is left untouched.</returns>
+    /// <returns><see langword="true"/> if the list now has the requested capacity; <see langword="false"/> if <paramref name="capacity"/> is smaller
+    /// than <see cref="UsedSlotCount"/>, in which case nothing is changed.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="capacity"/> is negative.</exception>
     public bool Resize(int capacity)
     {
@@ -177,10 +190,13 @@ public class SlidingList<T> : IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Advances the window past the holes at its head, freeing those slots for <see cref="Add(T)"/>.
+    /// Slides the window past the holes at its head, freeing their slots for <see cref="Add(T)"/>. Calling it is rarely necessary, because removing
+    /// the first element does the same.
     /// </summary>
-    /// <returns>The number of slots the window advanced by; <c>0</c> if the first slot holds a live element or <see cref="UsedSlotCount"/> is <c>0</c>.</returns>
-    /// <remarks>The positions skipped this way become invalid. A non-zero result invalidates outstanding enumerators.</remarks>
+    /// <returns>The number of slots freed; 0 if the first slot holds an element or no slot is in use.</returns>
+    /// <remarks>
+    /// The skipped positions become invalid. A nonzero result invalidates enumerators.
+    /// </remarks>
     public int Slide()
     {
         var consumed = this.consumed;
@@ -219,10 +235,11 @@ public class SlidingList<T> : IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Adds an element at <see cref="EndPosition"/>, at the tail of the window.
+    /// Adds an element after the last slot in use, at <see cref="EndPosition"/>.
     /// </summary>
-    /// <param name="value">The value to add.</param>
-    /// <returns>The position of the new element, or <c>-1</c> if the list is full (see <see cref="CanAdd"/>).</returns>
+    /// <param name="value">The element to add.</param>
+    /// <returns>The position of the new element, to be passed to <see cref="GetOrDefault(int)"/> or <see cref="TryRemoveAt(int)"/>; or -1 if the list
+    /// is full (see <see cref="CanAdd"/>).</returns>
     /// <exception cref="ArgumentNullException"><paramref name="value"/> is <see langword="null"/>.</exception>
     public int Add(T value)
     {
@@ -253,12 +270,11 @@ public class SlidingList<T> : IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Removes the element at the specified position, leaving a hole unless it is the first slot.
+    /// Removes the element at the specified position. Removing the first element slides the window; removing any other element leaves a hole.
     /// </summary>
-    /// <param name="position">The position of the element to remove.</param>
-    /// <returns><see langword="true"/> if an element was removed; <see langword="false"/> if <paramref name="position"/>
-    /// is outside the window or the slot is already empty.</returns>
-    /// <remarks>Removing the element at <see cref="StartPosition"/> also calls <see cref="Slide"/>.</remarks>
+    /// <param name="position">The position of the element, as returned by <see cref="Add(T)"/>.</param>
+    /// <returns><see langword="true"/> if an element was removed; <see langword="false"/> if <paramref name="position"/> is outside the window or its
+    /// slot is empty.</returns>
     public bool TryRemoveAt(int position)
     {
         var offset = this.PositionToOffset(position);
@@ -287,8 +303,8 @@ public class SlidingList<T> : IList<T>, IReadOnlyList<T>
     /// <summary>
     /// Gets the element at the specified position.
     /// </summary>
-    /// <param name="position">The position of the element.</param>
-    /// <returns>The element, or <see langword="null"/> if <paramref name="position"/> is outside the window or the slot is empty.</returns>
+    /// <param name="position">The position of the element, as returned by <see cref="Add(T)"/>.</param>
+    /// <returns>The element, or <see langword="null"/> if <paramref name="position"/> is outside the window or its slot is empty.</returns>
     public T? GetOrDefault(int position)
     {
         var offset = this.PositionToOffset(position);
@@ -296,13 +312,17 @@ public class SlidingList<T> : IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Sets the element at the specified position, which may be any position inside the window, not only one already in use.
+    /// Stores an element at the specified position, replacing any element there. The position can be anywhere in the window, including holes and
+    /// slots not used yet.
     /// </summary>
-    /// <param name="position">The position of the element.</param>
-    /// <param name="value">The value to store.</param>
-    /// <returns><see langword="true"/> if the value was stored; <see langword="false"/> if <paramref name="position"/> is outside the window.</returns>
+    /// <param name="position">The position of the slot.</param>
+    /// <param name="value">The element to store.</param>
+    /// <returns><see langword="true"/> if the element was stored; <see langword="false"/> if <paramref name="position"/> is outside the
+    /// window.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="value"/> is <see langword="null"/>.</exception>
-    /// <remarks>Setting a position beyond <see cref="EndPosition"/> extends <see cref="UsedSlotCount"/> and leaves the slots in between as holes.</remarks>
+    /// <remarks>
+    /// Storing at or beyond <see cref="EndPosition"/> extends the slots in use and leaves any slots in between as holes.
+    /// </remarks>
     public bool TrySet(int position, T value)
     {
         if (value is null)
@@ -635,9 +655,9 @@ public class SlidingList<T> : IList<T>, IReadOnlyList<T>
     #region Enumerator
 
     /// <summary>
-    /// Returns an enumerator that iterates the live elements in order from <see cref="StartPosition"/>, skipping holes.
+    /// Returns a struct enumerator over the elements in position order, skipping holes, for use by <c>foreach</c>.
     /// </summary>
-    /// <returns>An <see cref="Enumerator"/> for the <see cref="SlidingList{T}"/>.</returns>
+    /// <returns>An enumerator positioned before the first element.</returns>
     public Enumerator GetEnumerator() => new Enumerator(this);
 
     /// <inheritdoc cref="GetEnumerator"/>
@@ -647,11 +667,8 @@ public class SlidingList<T> : IList<T>, IReadOnlyList<T>
     IEnumerator IEnumerable.GetEnumerator() => new Enumerator(this);
 
     /// <summary>
-    /// Enumerates live elements in window order, skipping holes.
+    /// Enumerates the elements of a <see cref="SlidingList{T}"/> in position order, skipping holes.
     /// </summary>
-    /// <remarks>
-    /// Changes to the contents or window invalidate the enumerator.
-    /// </remarks>
     public struct Enumerator : IEnumerator<T>, IEnumerator
     {
         private readonly SlidingList<T> list;

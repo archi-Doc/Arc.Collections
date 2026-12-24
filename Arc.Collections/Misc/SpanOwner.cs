@@ -39,30 +39,45 @@ namespace Arc.Collections;
 #pragma warning disable SA1629 // Documentation text should end with a period
 
 /// <summary>
-/// Provides a temporary span using caller-supplied storage or a rented array.
+/// A temporary buffer that uses a caller-supplied (usually stack-allocated) span when it is large enough, and an array from
+/// <see cref="ArrayPool{T}.Shared"/> otherwise.
 /// </summary>
 /// <typeparam name="T">The element type.</typeparam>
 /// <remarks>
-/// Uses the supplied span when the requested length fits; otherwise rents from
-/// <see cref="ArrayPool{T}.Shared" />. Dispose once and do not copy an owner of a rented array.
-/// Rented arrays containing references are cleared on return. Do not use the span after disposal.
+/// <b>Use when:</b> A method needs a buffer whose length is known only at run time. Declare it with <c>using</c>, and read the buffer from
+/// <see cref="Span"/>.<br/>
+/// <b>Contents:</b> A rented buffer is not cleared and can contain old data. The caller-supplied span is used as is.<br/>
+/// <b>Lifetime:</b> Do not use the span after disposal, and do not copy an owner: disposing both copies returns the array twice. Rented arrays that
+/// contain references are cleared when they are returned.<br/>
+/// <b>Ref struct:</b> It cannot be stored in a field of a class or kept across <c>await</c>. Use <see cref="BytePool"/> for buffers that outlive the
+/// method.
 /// </remarks>
+/// <example>
+/// <code>
+/// var length = 4096;
+/// using var owner = new SpanOwner&lt;byte&gt;(stackalloc byte[BaseHelper.StackallocThreshold], length); // Rents, because 4096 &gt; 1024.
+/// Span&lt;byte&gt; buffer = owner.Span;
+/// Console.WriteLine(buffer.Length); // 4096: exactly the requested length.
+/// buffer.Clear(); // The contents are undefined until written.
+/// </code>
+/// </example>
 public ref struct SpanOwner<T>
 {
     private readonly Span<T> span;
     private T[]? arrayToReturn;
 
     /// <summary>
-    /// Initializes a buffer of exactly <paramref name="length"/> elements,
-    /// using <paramref name="scratchBuffer"/> when it is large enough and
-    /// renting from the shared pool otherwise.
+    /// Initializes a buffer of exactly <paramref name="length"/> elements: the start of <paramref name="scratchBuffer"/> if it is large enough, and
+    /// otherwise a rented array.
     /// </summary>
-    /// <param name="scratchBuffer">A caller-supplied scratch buffer, typically a fixed-size <c>stackalloc</c>
-    /// of <see cref="Arc.BaseHelper.StackallocThreshold"/> elements.</param>
+    /// <param name="scratchBuffer">The buffer to use for small lengths, typically a <c>stackalloc</c> of a constant size such as
+    /// <see cref="Arc.BaseHelper.StackallocThreshold"/>.</param>
     /// <param name="length">The required number of elements.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="length"/> is negative.</exception>
-    /// <remarks>The caller's <c>stackalloc</c> is zero-initialized unless <see cref="SkipLocalsInitAttribute"/>
-    /// is applied to the calling method that performs it (or to its type or module).</remarks>
+    /// <remarks>
+    /// The caller's <c>stackalloc</c> is zero-initialized unless <see cref="SkipLocalsInitAttribute"/> is applied to the method that performs it (or
+    /// to its type or module).
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public SpanOwner(Span<T> scratchBuffer, int length)
     {
@@ -80,9 +95,7 @@ public ref struct SpanOwner<T>
     }
 
     /// <summary>
-    /// Initializes a buffer of exactly <paramref name="length"/> elements,
-    /// always rented from the shared pool (for contexts where no stackalloc
-    /// scratch buffer is available).
+    /// Initializes a buffer of exactly <paramref name="length"/> elements in a rented array, for callers without a scratch buffer.
     /// </summary>
     /// <param name="length">The required number of elements.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="length"/> is negative.</exception>
@@ -94,14 +107,18 @@ public ref struct SpanOwner<T>
         this.span = array.AsSpan(0, length);
     }
 
-    /// <summary>Gets the buffer (its length is exactly the requested length).</summary>
+    /// <summary>
+    /// Gets the buffer. Its length is exactly the requested length.
+    /// </summary>
     public readonly Span<T> Span
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get => this.span;
     }
 
-    /// <summary>Returns the rented array to the pool, if one was rented.</summary>
+    /// <summary>
+    /// Returns the rented array to the pool, if one was rented. The span must not be used afterward.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Dispose()
     {

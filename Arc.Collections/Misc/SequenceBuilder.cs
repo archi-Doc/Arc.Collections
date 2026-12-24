@@ -11,29 +11,40 @@ using System.Runtime.CompilerServices;
 namespace Arc.Collections;
 
 /// <summary>
-/// Builds a <see cref="ReadOnlySequence{T}" /> backed by pooled arrays.
+/// Builds a <see cref="ReadOnlySequence{T}"/> of unknown length from pooled chunks, without copying into one contiguous array.
 /// </summary>
+/// <typeparam name="T">The element type of the sequence.</typeparam>
 /// <remarks>
-/// Do not copy an instance that owns pooled resources; pass it by reference when needed.
-/// <see cref="ToReadOnlySequence" /> finalizes the builder and prevents further additions.
-/// The returned sequence is valid only until <see cref="Dispose" /> returns the pooled resources.
+/// <b>Use when:</b> Data is produced piece by piece and consumed as a <see cref="ReadOnlySequence{T}"/>, for example by a pipeline or a parser.<br/>
+/// <b>Steps:</b> Add elements, call <see cref="ToReadOnlySequence"/> once, consume the sequence, and then dispose the builder. The sequence is
+/// invalid after disposal.<br/>
+/// <b>Finalization:</b> After <see cref="ToReadOnlySequence"/>, <see cref="Add(T)"/> and <see cref="AddRange(ReadOnlySpan{T})"/> throw
+/// <see cref="InvalidOperationException"/>. The builder cannot be reused.<br/>
+/// <b>Do not copy:</b> Pass the builder by <c>ref</c>; copies would return the same arrays twice.
 /// </remarks>
-/// <typeparam name="T">The element type stored in the sequence.</typeparam>
+/// <example>
+/// <code>
+/// using var builder = new SequenceBuilder&lt;int&gt;();
+/// builder.Add(1);
+/// builder.AddRange([2, 3]);
+/// ReadOnlySequence&lt;int&gt; sequence = builder.ToReadOnlySequence(); // Valid until the builder is disposed.
+/// Console.WriteLine(sequence.Length); // 3
+/// </code>
+/// </example>
 public ref struct SequenceBuilder<T>
 {
     /// <summary>
-    /// The default size (in elements) for the first rented chunk.
+    /// The default minimum size, in elements, of the first chunk.
     /// </summary>
     public const int DefaultInitialCapacity = 256;
 
     /// <summary>
-    /// The target maximum chunk size (in elements).
-    /// Rented arrays may be larger depending on <see cref="ArrayPool{T}"/>.
+    /// The maximum size, in elements, that the builder requests for a chunk. The rented array can be larger.
     /// </summary>
     public const int MaxChunkCapacity = 32 * 1024;
 
     /// <summary>
-    /// The maximum number of reusable sequence segment instances kept in the segment pool.
+    /// The maximum number of internal segment objects retained for reuse.
     /// </summary>
     public const int SegmentPoolCapacity = 4 * 1024;
 
@@ -56,18 +67,14 @@ public ref struct SequenceBuilder<T>
     private ReadOnlySequence<T> sequence;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="SequenceBuilder{T}"/> struct.
+    /// Initializes a new instance of the <see cref="SequenceBuilder{T}"/> struct that is empty.
     /// </summary>
-    /// <param name="initialCapacity">
-    /// Minimum initial chunk size to rent from <see cref="ArrayPool{T}"/>. Must be greater than 0
-    /// and less than or equal to <see cref="MaxChunkCapacity"/>.
-    /// </param>
-    /// <param name="clearArrayOnReturn">
-    /// Controls whether the written elements are cleared before the rented arrays are returned to the pool.
-    /// If <see langword="null"/>, the value is inferred from
-    /// <see cref="RuntimeHelpers.IsReferenceOrContainsReferences{T}"/>.
-    /// </param>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="initialCapacity"/> is less than 1 or greater than <see cref="MaxChunkCapacity"/>.</exception>
+    /// <param name="initialCapacity">The minimum size of the first chunk, from 1 to <see cref="MaxChunkCapacity"/>. Later chunks are larger.</param>
+    /// <param name="clearArrayOnReturn"><see langword="true"/> to clear the written elements when the arrays are returned to the pool,
+    /// <see langword="false"/> not to, or <see langword="null"/> to clear them only if <typeparamref name="T"/> is or contains a reference
+    /// type.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="initialCapacity"/> is less than 1 or greater than
+    /// <see cref="MaxChunkCapacity"/>.</exception>
     public SequenceBuilder(int initialCapacity, bool? clearArrayOnReturn = null)
     {
         if (initialCapacity <= 0 || initialCapacity > MaxChunkCapacity)
@@ -95,8 +102,8 @@ public ref struct SequenceBuilder<T>
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="SequenceBuilder{T}"/> struct
-    /// with <see cref="DefaultInitialCapacity"/>.
+    /// Initializes a new instance of the <see cref="SequenceBuilder{T}"/> struct that is empty, with an initial capacity of
+    /// <see cref="DefaultInitialCapacity"/>.
     /// </summary>
     public SequenceBuilder()
         : this(DefaultInitialCapacity)
@@ -109,10 +116,10 @@ public ref struct SequenceBuilder<T>
     public readonly long Length => this.isFinalized ? this.committedLength : this.committedLength + this.currentIndex;
 
     /// <summary>
-    /// Appends a single value to the sequence under construction.
+    /// Adds an element to the end of the sequence.
     /// </summary>
-    /// <param name="value">The value to append.</param>
-    /// <exception cref="InvalidOperationException">The builder has been finalized or disposed.</exception>
+    /// <param name="value">The element to add.</param>
+    /// <exception cref="InvalidOperationException"><see cref="ToReadOnlySequence"/> has been called, or the builder has been disposed.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Add(T value)
     {
@@ -131,11 +138,10 @@ public ref struct SequenceBuilder<T>
     }
 
     /// <summary>
-    /// Appends a contiguous range of values to the sequence under construction.
+    /// Adds elements to the end of the sequence. The elements are copied, so the span can be stack-allocated and reused.
     /// </summary>
-    /// <param name="values">The values to append.</param>
-    /// <remarks>Large ranges use larger chunks, up to <see cref="MaxChunkCapacity"/>, to reduce pool traffic.</remarks>
-    /// <exception cref="InvalidOperationException">The builder has been finalized or disposed.</exception>
+    /// <param name="values">The elements to add.</param>
+    /// <exception cref="InvalidOperationException"><see cref="ToReadOnlySequence"/> has been called, or the builder has been disposed.</exception>
     public void AddRange(scoped ReadOnlySpan<T> values)
     {
         var array = this.currentArray;
@@ -154,14 +160,11 @@ public ref struct SequenceBuilder<T>
     }
 
     /// <summary>
-    /// Finalizes this builder and returns the produced <see cref="ReadOnlySequence{T}"/>.
+    /// Finishes building and returns the sequence. No elements can be added afterward.
     /// </summary>
-    /// <returns>
-    /// A sequence over the data written to this builder. The returned value remains valid
-    /// only until <see cref="Dispose"/> is called.
-    /// </returns>
+    /// <returns>A sequence over the pooled arrays of this builder. It is valid only until <see cref="Dispose"/> is called.</returns>
     /// <remarks>
-    /// Later calls return the same sequence; after <see cref="Dispose"/>, the sequence is empty.
+    /// Later calls return the same sequence. After <see cref="Dispose"/>, this method returns an empty sequence.
     /// </remarks>
     public ReadOnlySequence<T> ToReadOnlySequence()
     {
@@ -206,11 +209,10 @@ public ref struct SequenceBuilder<T>
     }
 
     /// <summary>
-    /// Returns all rented arrays and pooled segment instances used by this builder.
+    /// Returns the pooled arrays. Sequences returned by <see cref="ToReadOnlySequence"/> must not be used afterward.
     /// </summary>
     /// <remarks>
-    /// After disposal, previously returned sequences from this builder must be considered invalid,
-    /// and the builder rejects further additions. Calling this method more than once is safe.
+    /// The builder cannot be used again. Calling this method more than once is safe.
     /// </remarks>
     public void Dispose()
     {

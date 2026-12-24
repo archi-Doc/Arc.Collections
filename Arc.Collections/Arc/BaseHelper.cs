@@ -16,12 +16,32 @@ using System.Text;
 namespace Arc;
 
 /// <summary>
-/// Provides span, text, numeric, and embedded-resource helpers.
+/// Static helpers for text, UTF-8, sums, cyclic numbers, span output, embedded resources, and <see cref="IStringConvertible{T}"/> values.
 /// </summary>
+/// <remarks>
+/// <b>Lines and text:</b> <see cref="SplitLines(ReadOnlySpan{char}, bool)"/>, <see cref="IndexOfLfOrCrLf(ReadOnlySpan{char}, out int)"/>,
+/// <see cref="ConvertLfToCrLf(string)"/>, <see cref="RemoveCrAndLfChars(string)"/>,
+/// <see cref="CountOccurrences(ReadOnlySpan{char}, ReadOnlySpan{char})"/>, <see cref="IndexOfSeparator(ReadOnlySpan{char})"/>.<br/>
+/// <b>Span output:</b> <see cref="TryAppend(ref Span{char}, ref int, ReadOnlySpan{char})"/> and <see cref="CountDecimalChars(int)"/>, for
+/// implementing <c>TryFormat</c>.<br/>
+/// <b>UTF-8:</b> <see cref="TrimAtFirstNull(ReadOnlySpan{byte})"/> and <see cref="GetCompleteUtf8Length(ReadOnlySpan{byte})"/>.<br/>
+/// <b>Cyclic numbers:</b> <see cref="CircularCompareTo(uint, uint)"/>, for sequence numbers that wrap around to zero.<br/>
+/// <b>Conversion:</b> <see cref="ConvertToString{T}(T, IConversionOptions?)"/> and
+/// <see cref="TryParseFromEnvironmentVariable{T}(string, out T, IConversionOptions?)"/>.<br/>
+/// <b>Thread safety:</b> The methods keep no state and can be called concurrently.
+/// </remarks>
+/// <example>
+/// <code>
+/// string[] lines = BaseHelper.SplitLines("one\r\n\ntwo\n"); // ["one", "two"]: empty lines are omitted by default.
+/// int count = BaseHelper.CountOccurrences("a,b,c", ","); // 2
+/// int order = uint.MaxValue.CircularCompareTo(1u); // Negative: 1 comes after uint.MaxValue when the numbers wrap around.
+/// </code>
+/// </example>
 public static class BaseHelper
 {
     /// <summary>
-    /// The threshold value that determines whether to use <see langword="stackalloc"/> or <see cref="System.Buffers.ArrayPool{T}"/> when allocating a span.
+    /// The library's limit, in elements, for <c>stackalloc</c> buffers. Pass a buffer of this size to <see cref="Arc.Collections.SpanOwner{T}"/>,
+    /// which rents an array for longer lengths.
     /// </summary>
     public const int StackallocThreshold = 1024;
 
@@ -89,11 +109,12 @@ public static class BaseHelper
     private static readonly ulong[] Pow10B = [1, 10, 100, 1_000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000, 10_000_000_000, 100_000_000_000, 1_000_000_000_000, 10_000_000_000_000, 100_000_000_000_000, 1_000_000_000_000_000, 10_000_000_000_000_000, 100_000_000_000_000_000, 1_000_000_000_000_000_000, 10_000_000_000_000_000_000,];
 
     /// <summary>
-    /// Appends the specified text followed by a line-feed character (<c>\n</c>) to the current <see cref="StringBuilder"/>.
+    /// Appends text and a line feed (<c>\n</c>), on every platform. <see cref="StringBuilder.AppendLine(string)"/> uses the line ending of the
+    /// platform instead.
     /// </summary>
-    /// <param name="sb">The target <see cref="StringBuilder"/> instance.</param>
-    /// <param name="value">The text to append before the line-feed character.</param>
-    /// <returns>The same <see cref="StringBuilder"/> instance for call chaining.</returns>
+    /// <param name="sb">The string builder to append to.</param>
+    /// <param name="value">The text to append before the line feed.</param>
+    /// <returns><paramref name="sb"/>, for call chaining.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static StringBuilder AppendLf(this StringBuilder sb, string value)
     {
@@ -101,10 +122,10 @@ public static class BaseHelper
     }
 
     /// <summary>
-    /// Appends a line-feed character (<c>\n</c>) to the current <see cref="StringBuilder"/>.
+    /// Appends a line feed (<c>\n</c>), on every platform.
     /// </summary>
-    /// <param name="sb">The target <see cref="StringBuilder"/> instance.</param>
-    /// <returns>The same <see cref="StringBuilder"/> instance for call chaining.</returns>
+    /// <param name="sb">The string builder to append to.</param>
+    /// <returns><paramref name="sb"/>, for call chaining.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static StringBuilder AppendLf(this StringBuilder sb)
     {
@@ -126,18 +147,13 @@ public static class BaseHelper
     }
 
     /// <summary>
-    /// Splits a span of characters into an array of strings based on line breaks.
-    /// Handles both LF (\n) and CRLF (\r\n) line endings; a carriage return not followed by LF stays in the line.
+    /// Splits text into lines at LF (<c>\n</c>) and CRLF (<c>\r\n</c>). A carriage return that is not followed by a line feed stays in the line.
     /// </summary>
-    /// <param name="source">The source character span to split into lines.</param>
-    /// <param name="includeEmptyLines">
-    /// If <see langword="true"/>, includes empty lines in the result.
-    /// If <see langword="false"/>, filters out empty lines from the result.
-    /// </param>
-    /// <returns>
-    /// An array of strings where each element represents a line from the source.
-    /// Returns an empty array if the source contains no non-empty lines when <paramref name="includeEmptyLines"/> is <see langword="false"/>.
-    /// </returns>
+    /// <param name="source">The text to split.</param>
+    /// <param name="includeEmptyLines"><see langword="true"/> to keep empty lines; <see langword="false"/> (the default) to omit them.</param>
+    /// <returns>The lines, without their line endings. If <paramref name="includeEmptyLines"/> is <see langword="true"/>, there is always one more
+    /// line than there are line feeds, so text that ends with a line ending yields an empty last line, and empty text yields one empty
+    /// line.</returns>
     public static string[] SplitLines(ReadOnlySpan<char> source, bool includeEmptyLines = false)
     {
         if (!includeEmptyLines)
@@ -187,13 +203,10 @@ public static class BaseHelper
     }
 
     /// <summary>
-    /// Finds the index of the first separator or whitespace character in the specified span.
+    /// Finds the first separator: white space, a comma, or a semicolon. <see cref="IsSeparator(char)"/> lists the exact characters.
     /// </summary>
-    /// <param name="span">The span of characters to search for a separator or whitespace character.</param>
-    /// <returns>
-    /// The zero-based index of the first separator or whitespace character in the span, or -1 if none is found.
-    /// Uses the separator rules of <see cref="IsSeparator(char)"/>.
-    /// </returns>
+    /// <param name="span">The characters to search.</param>
+    /// <returns>The index of the first separator, or -1 if there is none.</returns>
     public static int IndexOfSeparator(this ReadOnlySpan<char> span)
     {
         const int HeadLength = 16;
@@ -222,14 +235,11 @@ public static class BaseHelper
     }
 
     /// <summary>
-    /// Determines whether the specified character is a separator or whitespace character.
+    /// Determines whether a character is a separator: white space, a comma, or a semicolon.
     /// </summary>
-    /// <param name="value">The character to evaluate.</param>
-    /// <returns>
-    /// <see langword="true"/> if the character is a separator or whitespace character; otherwise, <see langword="false"/>.
-    /// Separators are U+0009 through U+000D, U+0020, ',', ';', U+0085, U+00A0,
-    /// U+2000 through U+200A, U+2028, U+2029, and U+3000. Other Unicode whitespace is not included.
-    /// </returns>
+    /// <param name="value">The character to test.</param>
+    /// <returns><see langword="true"/> for U+0009 to U+000D, U+0020, <c>,</c>, <c>;</c>, U+0085, U+00A0, U+2000 to U+200A, U+2028, U+2029, and
+    /// U+3000; otherwise, <see langword="false"/>. Other Unicode white space is not included.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsSeparator(char value)
     {
@@ -251,37 +261,29 @@ public static class BaseHelper
     }
 
     /// <summary>
-    /// Counts how many times <paramref name="value"/> appears in <paramref name="text"/>.<br/>
-    /// Overlapping occurrences are not counted.
+    /// Counts the non-overlapping occurrences of a substring, using ordinal comparison.
     /// </summary>
-    /// <param name="text">The source text to search.</param>
-    /// <param name="value">The substring to look for. An empty span produces a count of zero.</param>
-    /// <returns>
-    /// The number of non-overlapping occurrences of <paramref name="value"/> in <paramref name="text"/>.
-    /// Returns 0 if <paramref name="value"/> is empty or not found.
-    /// </returns>
+    /// <param name="text">The text to search.</param>
+    /// <param name="value">The substring to count.</param>
+    /// <returns>The number of occurrences, or 0 if <paramref name="value"/> is empty.</returns>
     public static int CountOccurrences(ReadOnlySpan<char> text, ReadOnlySpan<char> value)
         => text.Count(value); // MemoryExtensions.Count is non-overlapping and returns 0 for an empty value.
 
     /// <summary>
-    /// Returns the minimum of two <see langword="ulong"/> values, considering cyclical wrap-around.
+    /// Returns the earlier of two cyclic numbers, as ordered by <see cref="CircularCompareTo(ulong, ulong)"/>.
     /// </summary>
-    /// <param name="value1">The first value to compare.</param>
-    /// <param name="value2">The second value to compare.</param>
-    /// <returns>
-    /// The value that is considered minimum by <see cref="CircularCompareTo(ulong, ulong)"/>.
-    /// </returns>
+    /// <param name="value1">The first value.</param>
+    /// <param name="value2">The second value.</param>
+    /// <returns>The value that comes first when the numbers wrap around to zero after their maximum.</returns>
     public static ulong CircularMin(ulong value1, ulong value2)
         => CircularCompareTo(value1, value2) < 0 ? value1 : value2;
 
     /// <summary>
-    /// Returns the maximum of two <see langword="ulong"/> values, considering cyclical wrap-around.
+    /// Returns the later of two cyclic numbers, as ordered by <see cref="CircularCompareTo(ulong, ulong)"/>.
     /// </summary>
-    /// <param name="value1">The first value to compare.</param>
-    /// <param name="value2">The second value to compare.</param>
-    /// <returns>
-    /// The value that is considered maximum by <see cref="CircularCompareTo(ulong, ulong)"/>.
-    /// </returns>
+    /// <param name="value1">The first value.</param>
+    /// <param name="value2">The second value.</param>
+    /// <returns>The value that comes last when the numbers wrap around to zero after their maximum.</returns>
     public static ulong CircularMax(ulong value1, ulong value2)
         => CircularCompareTo(value1, value2) >= 0 ? value1 : value2;
 
@@ -348,14 +350,12 @@ public static class BaseHelper
     }
 
     /// <summary>
-    /// Removes all occurrences of a specified character from the given span of characters in-place.
+    /// Removes every occurrence of a character in place. Use the returned span: the length of <paramref name="input"/> itself does not change.
     /// </summary>
-    /// <param name="input">The span of characters to process.</param>
-    /// <param name="value">The character to remove from the span.</param>
-    /// <returns>
-    /// A span containing the characters from <paramref name="input"/> with all occurrences of <paramref name="value"/> removed.
-    /// The returned span is a prefix of <paramref name="input"/> and may be shorter; the remaining characters of <paramref name="input"/> are left unspecified.
-    /// </returns>
+    /// <param name="input">The characters to modify.</param>
+    /// <param name="value">The character to remove.</param>
+    /// <returns>The start of <paramref name="input"/> that holds the remaining characters. The contents of <paramref name="input"/> after it are
+    /// unspecified.</returns>
     public static Span<char> RemoveAllOccurrences(Span<char> input, char value)
     {
         var idx = input.IndexOf(value);
@@ -387,14 +387,12 @@ public static class BaseHelper
     }
 
     /// <summary>
-    /// Removes all occurrences of a specified character from the given string.
+    /// Removes every occurrence of a character from a string.
     /// </summary>
-    /// <param name="input">The input string to process.</param>
-    /// <param name="value">The character to remove from the string.</param>
-    /// <returns>
-    /// A new string with all occurrences of <paramref name="value"/> removed from <paramref name="input"/>.<br/>
-    /// If <paramref name="input"/> is <see langword="null"/>, empty, or does not contain the character, returns <paramref name="input"/> itself.
-    /// </returns>
+    /// <param name="input">The string to process.</param>
+    /// <param name="value">The character to remove.</param>
+    /// <returns>A string without the character, or <paramref name="input"/> itself if it is <see langword="null"/>, empty, or does not contain the
+    /// character.</returns>
     public static string RemoveAllOccurrences(string input, char value)
     {
         if (string.IsNullOrEmpty(input))
@@ -444,13 +442,11 @@ public static class BaseHelper
     }
 
     /// <summary>
-    /// Removes all newline characters (<see cref="CrChar"/> and <see cref="LfChar"/>) from the input string.
+    /// Removes every carriage return and line feed from a string.
     /// </summary>
-    /// <param name="input">The input string from which to remove newline characters.</param>
-    /// <returns>
-    /// A new string with all newline characters removed. If the input is <see langword="null"/> or empty, returns <see cref="string.Empty"/>.
-    /// If there are no newline characters, returns the original string.
-    /// </returns>
+    /// <param name="input">The string to process.</param>
+    /// <returns>A string without line endings, <paramref name="input"/> itself if it contains none, or <see cref="string.Empty"/> if it is
+    /// <see langword="null"/> or empty.</returns>
     public static string RemoveCrAndLfChars(string input)
     {
         if (string.IsNullOrEmpty(input))
@@ -503,11 +499,10 @@ public static class BaseHelper
     }
 
     /// <summary>
-    /// Estimates a prefix length that excludes an incomplete trailing UTF-8 sequence.
-    /// Only the trailing bytes are inspected; this does not validate UTF-8 text.
+    /// Finds where to cut a buffer of UTF-8 text so that a character split at its end is left for the next read.
     /// </summary>
-    /// <param name="bytes">The byte span to inspect.</param>
-    /// <returns>The estimated prefix length in bytes, without a validity guarantee.</returns>
+    /// <param name="bytes">The UTF-8 bytes received so far.</param>
+    /// <returns>The length without an incomplete trailing character. Only the last bytes are inspected, so this does not validate the text.</returns>
     public static int GetCompleteUtf8Length(ReadOnlySpan<byte> bytes)
     {
         var length = bytes.Length;
@@ -562,10 +557,10 @@ public static class BaseHelper
     }
 
     /// <summary>
-    /// Computes the sum of all elements in a span of signed bytes using SIMD acceleration when available.
+    /// Computes the sum of signed bytes, using SIMD instructions when available.
     /// </summary>
-    /// <param name="data">The read-only span of signed bytes to sum.</param>
-    /// <returns>The sum of all elements in the span as a 32-bit signed integer; a sum outside the <see cref="int"/> range wraps around.</returns>
+    /// <param name="data">The values to add.</param>
+    /// <returns>The sum. A sum outside the range of <see cref="int"/> wraps around without an exception.</returns>
     public static int Sum(ReadOnlySpan<sbyte> data)
     {
         long sum = 0;
@@ -614,10 +609,10 @@ public static class BaseHelper
     }
 
     /// <summary>
-    /// Computes the sum of all elements in a span of unsigned bytes using SIMD acceleration when available.
+    /// Computes the sum of unsigned bytes, using SIMD instructions when available.
     /// </summary>
-    /// <param name="data">The read-only span of unsigned bytes to sum.</param>
-    /// <returns>The sum of all elements in the span as a 64-bit unsigned integer.</returns>
+    /// <param name="data">The values to add.</param>
+    /// <returns>The sum.</returns>
     public static ulong Sum(ReadOnlySpan<byte> data)
     {
         ulong acc = 0;
@@ -715,12 +710,13 @@ public static class BaseHelper
     }
 
     /// <summary>
-    /// Attempts to append a single character to the destination span.
+    /// Writes a character to the start of a span and advances the span, for implementing <c>TryFormat</c> methods.
     /// </summary>
-    /// <param name="destination">The span to which the character will be appended. The span is updated to exclude the written character.</param>
-    /// <param name="written">A reference to the count of characters written so far. This value is incremented if the append succeeds.</param>
-    /// <param name="c">The character to append.</param>
-    /// <returns><see langword="true"/> if the character was appended; <see langword="false"/> if there was not enough space.</returns>
+    /// <param name="destination">The remaining buffer. When the method succeeds, it starts after the written character.</param>
+    /// <param name="written">The total number of characters written. It is increased when the method succeeds.</param>
+    /// <param name="c">The character to write.</param>
+    /// <returns><see langword="true"/> if the character was written; <see langword="false"/> if the span is empty, in which case nothing
+    /// changes.</returns>
     public static bool TryAppend(scoped ref Span<char> destination, ref int written, char c)
     {
         if (destination.Length == 0)
@@ -735,12 +731,13 @@ public static class BaseHelper
     }
 
     /// <summary>
-    /// Attempts to append a span of characters to the destination span.
+    /// Writes characters to the start of a span and advances the span, for implementing <c>TryFormat</c> methods.
     /// </summary>
-    /// <param name="destination">The span to which the characters will be appended. The span is updated to exclude the written characters.</param>
-    /// <param name="written">A reference to the count of characters written so far. This value is incremented by the length of <paramref name="span"/> if the append succeeds.</param>
-    /// <param name="span">The span of characters to append.</param>
-    /// <returns><see langword="true"/> if the characters were appended; <see langword="false"/> if there was not enough space.</returns>
+    /// <param name="destination">The remaining buffer. When the method succeeds, it starts after the written characters.</param>
+    /// <param name="written">The total number of characters written. It is increased when the method succeeds.</param>
+    /// <param name="span">The characters to write.</param>
+    /// <returns><see langword="true"/> if all characters were written; <see langword="false"/> if they do not fit, in which case nothing
+    /// changes.</returns>
     public static bool TryAppend(scoped ref Span<char> destination, ref int written, scoped ReadOnlySpan<char> span)
     {
         if (destination.Length < span.Length)
@@ -815,15 +812,14 @@ public static class BaseHelper
     }
 
     /// <summary>
-    /// Tries to load a resource from the specified assembly and returns it as a byte array.
+    /// Loads an embedded resource of an assembly as a byte array.
     /// </summary>
-    /// <param name="assembly">The assembly to load the resource from.
-    /// If <see langword="null"/>, the assembly that contains <see cref="BaseHelper"/> (Arc.Collections) is used, not the caller's assembly.</param>
-    /// <param name="resourceName">The resource name without the assembly-name prefix; the manifest name is
-    /// <c>{simple assembly name}.{resourceName}</c>.<br/>
-    /// For example, <c>Resources.Name.tinyhand</c>.</param>
-    /// <param name="data">When this method returns, contains the loaded resource data if successful; otherwise, <see langword="null"/>.</param>
-    /// <returns><see langword="true"/> if the resource was loaded; otherwise, <see langword="false"/>. Exceptions are caught and reported as <see langword="false"/>.</returns>
+    /// <param name="assembly">The assembly that contains the resource, for example <c>typeof(Program).Assembly</c>. <see langword="null"/> selects
+    /// Arc.Collections itself, not the calling assembly.</param>
+    /// <param name="resourceName">The resource name without the assembly name, for example <c>Resources.Data.txt</c>. The resource that is loaded is
+    /// <c>{assembly name}.{resourceName}</c>.</param>
+    /// <param name="data">The contents of the resource, or <see langword="null"/> if it was not loaded.</param>
+    /// <returns><see langword="true"/> if the resource was loaded; <see langword="false"/> if it was not found or any exception occurred.</returns>
     public static bool TryLoadResource(Assembly? assembly, string resourceName, [MaybeNullWhen(false)] out byte[] data)
     {
         try
@@ -862,10 +858,10 @@ public static class BaseHelper
     }
 
     /// <summary>
-    /// Trims a UTF-8 string at its first null byte.
+    /// Gets the bytes before the first null byte, for reading null-terminated UTF-8 text from a fixed-size buffer.
     /// </summary>
-    /// <param name="utf8">The input byte span.</param>
-    /// <returns>The bytes before the first null byte, or <paramref name="utf8"/> itself if it contains no null byte.</returns>
+    /// <param name="utf8">The bytes to trim.</param>
+    /// <returns>The bytes before the first null byte, or all bytes if there is none.</returns>
     public static ReadOnlySpan<byte> TrimAtFirstNull(ReadOnlySpan<byte> utf8)
     {
         var firstNull = utf8.IndexOf((byte)0);
@@ -880,11 +876,10 @@ public static class BaseHelper
     }
 
     /// <summary>
-    /// Trims a UTF-8 string at its first null byte.
+    /// Gets the bytes before the first null byte, for reading null-terminated UTF-8 text from a fixed-size buffer.
     /// </summary>
-    /// <param name="utf8">The input byte array.</param>
-    /// <returns>A copy of the bytes before the first null byte, an empty array if it starts with null,
-    /// or <paramref name="utf8"/> itself if it contains no null byte.</returns>
+    /// <param name="utf8">The bytes to trim.</param>
+    /// <returns>A copy of the bytes before the first null byte, or <paramref name="utf8"/> itself if it contains no null byte.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="utf8"/> is <see langword="null"/>.</exception>
     public static byte[] TrimAtFirstNull(byte[] utf8)
     {
@@ -900,16 +895,20 @@ public static class BaseHelper
     }
 
     /// <summary>
-    /// Parses the value from the provided source or environment variable and assigns it to the <paramref name="result"/> parameter.<br/>
-    /// The input does not have to be consumed entirely; characters not read by <see cref="IStringConvertible{T}.TryParse"/> are ignored.
+    /// Parses a value from text, and from an environment variable if the text cannot be parsed. Useful for command-line options with a fallback.
     /// </summary>
-    /// <typeparam name="T">The type of the value to parse.</typeparam>
-    /// <param name="source">The source value to parse.</param>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="source">The text to parse first. It may be empty.</param>
     /// <param name="environmentVariableName">The name of the environment variable to parse if <paramref name="source"/> cannot be parsed.</param>
-    /// <param name="result">When this method returns, contains the parsed value if successful; otherwise, the default value of <typeparamref name="T"/>.</param>
-    /// <param name="conversionOptions">Conversion options that may influence the parsing behavior.</param>
-    /// <returns><see langword="true"/> if the value was parsed; otherwise, <see langword="false"/>.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="environmentVariableName"/> is <see langword="null"/> and <paramref name="source"/> cannot be parsed.</exception>
+    /// <param name="result">The parsed value, or the default value if neither was parsed.</param>
+    /// <param name="conversionOptions">Options passed to the parser, or <see langword="null"/>.</param>
+    /// <returns><see langword="true"/> if a value was parsed; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="environmentVariableName"/> is <see langword="null"/> and <paramref name="source"/>
+    /// cannot be parsed.</exception>
+    /// <remarks>
+    /// Characters after the parsed value are ignored, because the number of characters read by <see cref="IStringConvertible{T}.TryParse"/> is not
+    /// checked.
+    /// </remarks>
     public static bool TryParseFromSourceOrEnvironmentVariable<T>(ReadOnlySpan<char> source, string environmentVariableName, [MaybeNullWhen(false)] out T result, IConversionOptions? conversionOptions = default)
         where T : IStringConvertible<T>
     {
@@ -933,15 +932,18 @@ public static class BaseHelper
     }
 
     /// <summary>
-    /// Parses the value from the provided environment variable and assigns it to the <paramref name="result"/> parameter.<br/>
-    /// The value does not have to be consumed entirely; characters not read by <see cref="IStringConvertible{T}.TryParse"/> are ignored.
+    /// Parses a value from an environment variable.
     /// </summary>
-    /// <typeparam name="T">The type of the value to parse.</typeparam>
-    /// <param name="environmentVariableName">The name of the environment variable to parse.</param>
-    /// <param name="result">When this method returns, contains the parsed value if successful; otherwise, the default value of <typeparamref name="T"/>.</param>
-    /// <param name="conversionOptions">Conversion options that may influence the parsing behavior.</param>
-    /// <returns><see langword="true"/> if the value was parsed; otherwise, <see langword="false"/>.</returns>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="environmentVariableName">The name of the environment variable.</param>
+    /// <param name="result">The parsed value, or the default value if parsing failed.</param>
+    /// <param name="conversionOptions">Options passed to the parser, or <see langword="null"/>.</param>
+    /// <returns><see langword="true"/> if the variable exists and was parsed; otherwise, <see langword="false"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="environmentVariableName"/> is <see langword="null"/>.</exception>
+    /// <remarks>
+    /// Characters after the parsed value are ignored, because the number of characters read by <see cref="IStringConvertible{T}.TryParse"/> is not
+    /// checked.
+    /// </remarks>
     public static bool TryParseFromEnvironmentVariable<T>(string environmentVariableName, [MaybeNullWhen(false)] out T result, IConversionOptions? conversionOptions = default)
         where T : IStringConvertible<T>
     {
@@ -957,16 +959,16 @@ public static class BaseHelper
     }
 
     /// <summary>
-    /// Converts the object to its string representation.
+    /// Formats an <see cref="IStringConvertible{T}"/> value as a string.
     /// </summary>
-    /// <typeparam name="T">The type of the object.</typeparam>
-    /// <param name="obj">The object to convert.</param>
-    /// <param name="conversionOptions">Conversion options that may influence the formatting behavior.</param>
-    /// <returns>The formatted string, or an empty string if no buffer length is available or <c>TryFormat</c> returns <see langword="false"/>.</returns>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="obj">The value to format.</param>
+    /// <param name="conversionOptions">Options passed to the formatter, or <see langword="null"/>.</param>
+    /// <returns>The formatted string, or an empty string if neither length is available or <see cref="IStringConvertible{T}.TryFormat"/> returns
+    /// <see langword="false"/>.</returns>
     /// <remarks>
-    /// The buffer length is <see cref="IStringConvertible{T}.GetStringLength"/>, or <see cref="IStringConvertible{T}.MaxStringLength"/> when that is negative.
-    /// The buffer is not enlarged if <paramref name="conversionOptions"/> require more space.
-    /// Exceptions from length calculation or formatting propagate to the caller.
+    /// The buffer has the length <see cref="IStringConvertible{T}.GetStringLength"/>, or <see cref="IStringConvertible{T}.MaxStringLength"/> when
+    /// that is negative. It is not enlarged if <paramref name="conversionOptions"/> require more space. Exceptions from the formatter propagate.
     /// </remarks>
     [SkipLocalsInit]
     public static string ConvertToString<T>(this T obj, IConversionOptions? conversionOptions = default)
@@ -990,16 +992,16 @@ public static class BaseHelper
     }
 
     /// <summary>
-    /// Converts the object to its UTF-8 byte array representation.
+    /// Formats an <see cref="IStringConvertible{T}"/> value as UTF-8 bytes.
     /// </summary>
-    /// <typeparam name="T">The type of the object.</typeparam>
-    /// <param name="obj">The object to convert.</param>
-    /// <param name="conversionOptions">Conversion options that may influence the formatting behavior.</param>
-    /// <returns>The UTF-8 bytes, or an empty array if no buffer length is available or <c>TryFormat</c> returns <see langword="false"/>.</returns>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="obj">The value to format.</param>
+    /// <param name="conversionOptions">Options passed to the formatter, or <see langword="null"/>.</param>
+    /// <returns>The UTF-8 bytes, or an empty array if neither length is available or <see cref="IStringConvertible{T}.TryFormat"/> returns
+    /// <see langword="false"/>.</returns>
     /// <remarks>
-    /// Formats UTF-16 text with <see cref="IStringConvertible{T}.TryFormat"/> and encodes it as UTF-8;
-    /// buffer sizing follows <see cref="ConvertToString{T}(T, IConversionOptions?)"/>.
-    /// Exceptions from length calculation or formatting propagate to the caller.
+    /// The value is formatted as in <see cref="ConvertToString{T}(T, IConversionOptions?)"/> and then encoded. <see cref="IUtf8Convertible{T}"/> is
+    /// not used.
     /// </remarks>
     [SkipLocalsInit]
     public static byte[] ConvertToUtf8<T>(this T obj, IConversionOptions? conversionOptions = default)

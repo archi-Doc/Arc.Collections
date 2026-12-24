@@ -16,16 +16,35 @@ namespace Arc.Collections;
 #pragma warning disable SA1642 // Constructor summary documentation should begin with standard text
 
 /// <summary>
-/// Provides a compact hash map for non-null keys.
+/// A compact hash map with unique non-null keys and by-reference access to values. Comparable to <see cref="Dictionary{TKey, TValue}"/>.
 /// </summary>
-/// <typeparam name="TKey">The type of keys in the map. Keys must be non-null.</typeparam>
+/// <typeparam name="TKey">The type of keys in the map.</typeparam>
 /// <typeparam name="TValue">The type of values in the map.</typeparam>
 /// <remarks>
-/// Keys are compared with <see cref="EqualityComparer{T}.Default"/> and hashed with <see cref="object.GetHashCode"/>;
-/// custom comparers are not supported. Members that take a key throw <see cref="ArgumentNullException"/> for a <see langword="null"/> key.<br/>
-/// TryAdd preserves existing values; AddOrUpdate and indexer assignment replace them. All access requires external synchronization
-/// when a writer is present. Enumeration order is unspecified, and enumeration does not detect modifications.
+/// <b>Use when:</b> You need a plain dictionary with the default comparer. Use <see cref="UnorderedMap{TKey, TValue}"/> for null keys, duplicate
+/// keys, custom comparers, or node indexes.<br/>
+/// <b>Existing keys:</b> <see cref="TryAdd(TKey, TValue)"/> keeps the stored value and returns <see langword="false"/>;
+/// <see cref="AddOrUpdate(TKey, TValue)"/> and the indexer setter replace it. There is no <c>Add</c> method.
+/// <see cref="GetValueRefOrAddDefault(TKey, out bool)"/> reads and updates a value with a single lookup.<br/>
+/// <b>Comparer:</b> Always <see cref="EqualityComparer{T}.Default"/>.<br/>
+/// <b>Null keys:</b> Rejected with <see cref="ArgumentNullException"/>.<br/>
+/// <b>Enumeration:</b> In unspecified order, without allocation when <c>foreach</c> is used on the concrete type. Modifications are not detected; do
+/// not modify the map while enumerating.<br/>
+/// <b>Thread safety:</b> Concurrent reads are safe while no thread writes; otherwise, synchronize all access.
 /// </remarks>
+/// <example>
+/// <code>
+/// var counts = new UnorderedMapSlim&lt;string, int&gt;();
+/// foreach (var word in new[] { "a", "b", "a" })
+/// {
+///     counts.GetValueRefOrAddDefault(word, out _)++;
+/// }
+///
+/// Console.WriteLine(counts["a"]); // 2
+/// Console.WriteLine(counts.TryAdd("a", 5)); // False: the value is kept.
+/// counts.AddOrUpdate("a", 5); // Replaces the value.
+/// </code>
+/// </example>
 public class UnorderedMapSlim<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>>
     where TKey : notnull
 {
@@ -33,7 +52,8 @@ public class UnorderedMapSlim<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVa
     private const int MaximumCapacity = 1 << 30;
 
     /// <summary>
-    /// Represents a node in the map.
+    /// A slot of the internal node array returned by <see cref="UnsafeGetNodes"/>. It holds an entry only while <see cref="IsInUse"/> returns
+    /// <see langword="true"/>.
     /// </summary>
     public struct Node
     {
@@ -59,10 +79,9 @@ public class UnorderedMapSlim<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVa
         public readonly TValue Value => this.value;
 
         /// <summary>
-        /// Determines whether the node currently holds an element.<br/>
-        /// The result is meaningful only for indexes below the slot count returned by <see cref="UnsafeGetNodes"/>.
+        /// Determines whether the slot currently holds an entry. Meaningful only below the slot count returned by <see cref="UnsafeGetNodes"/>.
         /// </summary>
-        /// <returns><see langword="true"/> if the node is in use; otherwise, <see langword="false"/>.</returns>
+        /// <returns><see langword="true"/> if the slot holds an entry; <see langword="false"/> if its entry was removed.</returns>
         public readonly bool IsInUse() => this.next >= -1;
     }
 
@@ -83,11 +102,9 @@ public class UnorderedMapSlim<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVa
     private int _freeCount;
 
     /// <summary>
-    /// Initializes an empty map with the specified minimum capacity.
+    /// Initializes an empty map with the specified capacity.
     /// </summary>
-    /// <param name="minimumCapacity">
-    /// The minimum required capacity. It is rounded up to a power of two of at least <see cref="CollectionHelper.MinimumCapacity"/>.
-    /// </param>
+    /// <param name="minimumCapacity">The number of entries the map can hold before it grows, rounded up to a power of two (at least 8).</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="minimumCapacity"/> is greater than 2^30.</exception>
     public UnorderedMapSlim(uint minimumCapacity = 0)
     {
@@ -109,16 +126,18 @@ public class UnorderedMapSlim<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVa
     public int Count => this._count - this._freeCount;
 
     /// <summary>
-    /// Gets the number of allocated node slots. It doubles when an element is added while all slots are in use.
+    /// Gets the number of entries the map can hold before it grows. It doubles when an entry is added to a full map, and never shrinks.
     /// </summary>
     public int Capacity => this._nodes.Length;
 
     /// <summary>
-    /// Gets or sets the value associated with the specified key.<br/>
-    /// Setting a value adds the key or replaces its existing value.
+    /// Gets or sets the value associated with the specified key. The setter adds the key if it is missing, and otherwise replaces its value.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <exception cref="KeyNotFoundException">The property is retrieved and <paramref name="key"/> does not exist.</exception>
+    /// <returns>The value associated with <paramref name="key"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
+    /// <exception cref="KeyNotFoundException">The key does not exist (getter only). Use <see cref="TryGetValue(TKey, out TValue)"/> to test instead
+    /// of throwing.</exception>
     public TValue this[TKey key]
     {
         get
@@ -139,32 +158,33 @@ public class UnorderedMapSlim<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVa
     }
 
     /// <summary>
-    /// Gets direct access to the internal node array.<br/>
-    /// Inspect only indexes below the returned slot count, and use <see cref="Node.IsInUse"/> to skip removed nodes.
-    /// The array may be replaced when the map is resized; do not hold it across mutations.
+    /// Gets the internal node array, for iteration without an enumerator.
     /// </summary>
-    /// <returns>
-    /// The internal node array and the slot count: the number of slots used since the map was created or last cleared, including removed ones.
-    /// Slots at or above this count hold no elements.
-    /// </returns>
+    /// <returns><c>Nodes</c>: the internal array. <c>SlotCount</c>: the number of slots to inspect, including those of removed entries.</returns>
+    /// <remarks>
+    /// Visit only indexes below <c>SlotCount</c> and skip slots for which <see cref="Node.IsInUse"/> returns <see langword="false"/>. Do not keep the
+    /// array after adding an entry: growing the map replaces it.
+    /// </remarks>
     public (Node[] Nodes, int SlotCount) UnsafeGetNodes()
         => (this._nodes, this._count);
 
     /// <summary>
-    /// Adds an element, or replaces the value when the key already exists.
+    /// Adds an entry, or replaces the value if the key already exists.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <param name="value">The value.</param>
+    /// <param name="value">The value to store.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AddOrUpdate(TKey key, TValue value)
         => this.TryInsert(key, value, true);
 
     /// <summary>
-    /// Attempts to add an element without overwriting an existing value.
+    /// Adds an entry if the key does not already exist. An existing value is left unchanged.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <param name="value">The value.</param>
-    /// <returns><see langword="true"/> if the element was added; otherwise, <see langword="false"/>.</returns>
+    /// <param name="value">The value to store.</param>
+    /// <returns><see langword="true"/> if the entry was added; <see langword="false"/> if the key already exists.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryAdd(TKey key, TValue value)
         => this.TryInsert(key, value, false);
@@ -174,6 +194,7 @@ public class UnorderedMapSlim<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVa
     /// </summary>
     /// <param name="key">The key.</param>
     /// <returns><see langword="true"/> if the key is found; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool ContainsKey(TKey key)
         => !Unsafe.IsNullRef(ref this.FindValue(key));
@@ -220,8 +241,9 @@ public class UnorderedMapSlim<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVa
     /// Attempts to get the value associated with the specified key.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <param name="value">When this method returns, the value associated with the key if found; otherwise, the default value.</param>
+    /// <param name="value">When this method returns, the value associated with <paramref name="key"/> if found; otherwise, the default value.</param>
     /// <returns><see langword="true"/> if the key was found; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetValue(TKey key, [MaybeNullWhen(false)] out TValue value)
     {
@@ -237,16 +259,15 @@ public class UnorderedMapSlim<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVa
     }
 
     /// <summary>
-    /// Gets a reference to the value associated with the specified key, adding a new entry
-    /// with a default value when the key does not exist.<br/>
-    /// The key is hashed and looked up once, unlike separate <c>TryGetValue</c> and <c>AddOrUpdate</c> calls.
+    /// Gets a writable reference to the value of the specified key, adding an entry with the default value if the key does not exist. Reading and
+    /// updating a value this way hashes the key only once.
     /// </summary>
-    /// <param name="key">The key to look up or add.</param>
-    /// <param name="exists">When this method returns, <see langword="true"/> if the key already existed; otherwise, <see langword="false"/>.</param>
-    /// <returns>
-    /// A reference to the value slot. Do not add or remove entries, or clear the map,
-    /// while using the reference; these operations can invalidate it.
-    /// </returns>
+    /// <param name="key">The key.</param>
+    /// <param name="exists">When this method returns, <see langword="true"/> if the key already existed; <see langword="false"/> if an entry was
+    /// added.</param>
+    /// <returns>A reference to the stored value. Use it immediately: it becomes invalid when an entry is added or removed, or the map is
+    /// cleared.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     public ref TValue GetValueRefOrAddDefault(TKey key, out bool exists)
     {
         if (key is null)
@@ -304,20 +325,22 @@ public class UnorderedMapSlim<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVa
     }
 
     /// <summary>
-    /// Removes the element with the specified key.
+    /// Removes the entry with the specified key.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <returns><see langword="true"/> if an element was removed; otherwise, <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> if an entry was removed; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Remove(TKey key)
         => this.Remove(key, out _);
 
     /// <summary>
-    /// Removes the element with the specified key and returns its value.
+    /// Removes the entry with the specified key and returns its value.
     /// </summary>
     /// <param name="key">The key.</param>
     /// <param name="value">When this method returns, the removed value if the key was found; otherwise, the default value.</param>
-    /// <returns><see langword="true"/> if an element was removed; otherwise, <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> if an entry was removed; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     public bool Remove(TKey key, [MaybeNullWhen(false)] out TValue value)
     {
         if (key is null)
@@ -393,9 +416,9 @@ public class UnorderedMapSlim<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVa
     }
 
     /// <summary>
-    /// Returns an allocation-free enumerator over the elements, in unspecified order.
+    /// Returns a struct enumerator over the key-value pairs in unspecified order, for use by <c>foreach</c>.
     /// </summary>
-    /// <returns>An enumerator for the collection.</returns>
+    /// <returns>An enumerator positioned before the first entry.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Enumerator GetEnumerator() => new(this);
 
@@ -407,8 +430,8 @@ public class UnorderedMapSlim<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVa
         => new Enumerator(this);
 
     /// <summary>
-    /// Enumerates the elements without allocation when used directly.<br/>
-    /// It does not detect modifications; do not modify the map during enumeration.
+    /// Enumerates the key-value pairs of an <see cref="UnorderedMapSlim{TKey, TValue}"/> in unspecified order. Modifications are not detected; do not
+    /// modify the map while enumerating.
     /// </summary>
     public struct Enumerator : IEnumerator<KeyValuePair<TKey, TValue>>
     {

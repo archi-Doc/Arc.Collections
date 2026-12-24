@@ -18,21 +18,37 @@ namespace Arc.Collections;
 #pragma warning disable SA1642 // Constructor summary documentation should begin with standard text
 
 /// <summary>
-/// Represents a list of elements maintained in sorted order.
-/// Duplicate elements are allowed and preserve their insertion order.
+/// A list whose elements are always sorted, stored in one array with index and binary-search access. Duplicates are allowed.
 /// </summary>
 /// <typeparam name="T">The type of elements in the list.</typeparam>
 /// <remarks>
-/// Elements are ordered and searched with <see cref="Comparer"/>: an element matches a value when the two compare equal.
-/// With the default comparer, <see langword="null"/> sorts first, and elements that implement <see cref="IComparable{T}"/>
-/// are compared through it even when <typeparamref name="T"/> does not (e.g., an interface).<br/>
-/// The members that would break the sort order (<see cref="Insert(int, T)"/> and the
-/// <see cref="this[int]"/> setter) throw <see cref="InvalidOperationException"/>.<br/>
-/// <see cref="IList{T}"/> is re-implemented so that interface calls also honor the sort order.
-/// Mutating an instance through an <see cref="UnorderedList{T}"/>-typed reference bypasses that
-/// and can corrupt the order; searches through such a reference are linear and use
-/// <see cref="EqualityComparer{T}.Default"/>. Writes through <see cref="UnorderedList{T}.AsSpan"/> also bypass ordering.
+/// <b>Use when:</b> You need sorted elements by index, fast binary search and enumeration, or bulk loading with
+/// <see cref="AddRange(IEnumerable{T})"/>. Insertion and removal shift elements, O(n); for frequent changes to large collections use
+/// <see cref="OrderedMultiSet{T}"/> or <see cref="OrderedSet{T}"/>.<br/>
+/// <b>Order:</b> Ascending by <see cref="Comparer"/>. Elements match a value when the comparer returns 0; <c>Equals</c> is not used. To sort in
+/// descending order, pass a reversed comparer.<br/>
+/// <b>Duplicates:</b> Kept in insertion order. <see cref="IndexOf(T)"/> and <see cref="Remove(T)"/> use the first match, and <see cref="RangeOf(T)"/>
+/// returns all of them.<br/>
+/// <b>Null elements:</b> Supported. The default comparer orders null first.<br/>
+/// <b>Interface and base-class elements:</b> With the default comparer, an element whose runtime type implements <see cref="IComparable{T}"/> of
+/// <typeparamref name="T"/> is compared through that interface.<br/>
+/// <b>Unsupported members:</b> <see cref="Insert(int, T)"/> and the indexer setter would break the sort order and throw
+/// <see cref="InvalidOperationException"/>.<br/>
+/// <b>Use as a base type:</b> Do not modify the list through an <see cref="UnorderedList{T}"/> reference or <see cref="UnorderedList{T}.AsSpan"/>:
+/// both bypass the sort order, and searches through such a reference are linear and use <see cref="EqualityComparer{T}.Default"/>. Access through
+/// <see cref="IList{T}"/> and <see cref="IReadOnlyList{T}"/> is safe.<br/>
+/// <b>Thread safety:</b> Concurrent reads are safe while no thread writes; otherwise, synchronize all access.
 /// </remarks>
+/// <example>
+/// <code>
+/// var list = new OrderedList&lt;int&gt;([3, 1, 2]);
+/// list.Add(2);
+/// Console.WriteLine(string.Join(", ", list)); // 1, 2, 2, 3
+/// Console.WriteLine(list[0]); // 1
+/// var (start, end) = list.RangeOf(2); // The half-open range [1, 3).
+/// Console.WriteLine(list.GetLowerBound(4)); // -1: every element is less than 4.
+/// </code>
+/// </example>
 public class OrderedList<T> : UnorderedList<T>, IList<T>, IReadOnlyList<T>
 {
     // Below this many added elements, inserting each one is cheaper than sorting the batch first.
@@ -49,7 +65,7 @@ public class OrderedList<T> : UnorderedList<T>, IList<T>, IReadOnlyList<T>
     private Comparison<SortEntry>? stableComparison;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="OrderedList{T}"/> class.
+    /// Initializes a new instance of the <see cref="OrderedList{T}"/> class that is empty and uses the default comparer.
     /// </summary>
     public OrderedList()
         : this(0, null)
@@ -57,34 +73,32 @@ public class OrderedList<T> : UnorderedList<T>, IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="OrderedList{T}"/> class.
+    /// Initializes a new instance of the <see cref="OrderedList{T}"/> class that is empty, has the specified capacity, and uses the default comparer.
     /// </summary>
-    /// <param name="capacity">The number of elements that the new list can initially store.</param>
-    /// <exception cref="ArgumentOutOfRangeException">
-    /// <paramref name="capacity"/> is negative or greater than <see cref="Array.MaxLength"/>.
-    /// </exception>
+    /// <param name="capacity">The number of elements the list can hold before it grows.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="capacity"/> is negative or greater than
+    /// <see cref="Array.MaxLength"/>.</exception>
     public OrderedList(int capacity)
         : this(capacity, null)
     {
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="OrderedList{T}"/> class.
+    /// Initializes a new instance of the <see cref="OrderedList{T}"/> class that is empty and uses the specified comparer.
     /// </summary>
-    /// <param name="comparer">The comparer to use for comparing elements, or <see langword="null"/> to use <see cref="Comparer{T}.Default"/>.</param>
+    /// <param name="comparer">The comparer to use, or <see langword="null"/> for <see cref="Comparer{T}.Default"/>.</param>
     public OrderedList(IComparer<T>? comparer)
         : this(0, comparer)
     {
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="OrderedList{T}"/> class.
+    /// Initializes a new instance of the <see cref="OrderedList{T}"/> class that is empty and has the specified capacity and comparer.
     /// </summary>
-    /// <param name="capacity">The number of elements that the new list can initially store.</param>
-    /// <param name="comparer">The comparer to use for comparing elements, or <see langword="null"/> to use <see cref="Comparer{T}.Default"/>.</param>
-    /// <exception cref="ArgumentOutOfRangeException">
-    /// <paramref name="capacity"/> is negative or greater than <see cref="Array.MaxLength"/>.
-    /// </exception>
+    /// <param name="capacity">The number of elements the list can hold before it grows.</param>
+    /// <param name="comparer">The comparer to use, or <see langword="null"/> for <see cref="Comparer{T}.Default"/>.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="capacity"/> is negative or greater than
+    /// <see cref="Array.MaxLength"/>.</exception>
     public OrderedList(int capacity, IComparer<T>? comparer)
         : base(capacity)
     {
@@ -94,10 +108,9 @@ public class OrderedList<T> : UnorderedList<T>, IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="OrderedList{T}"/> class that contains the sorted elements
-    /// of the specified collection. Equal elements keep their order in the collection.
+    /// Initializes a new instance of the <see cref="OrderedList{T}"/> class with the elements of a sequence, sorted by the default comparer.
     /// </summary>
-    /// <param name="collection">The collection whose elements are copied to the new list.</param>
+    /// <param name="collection">The elements to copy. They do not have to be sorted; equal elements keep their relative order.</param>
     /// <exception cref="ArgumentNullException"><paramref name="collection"/> is <see langword="null"/>.</exception>
     public OrderedList(IEnumerable<T> collection)
         : this(collection, null)
@@ -105,11 +118,10 @@ public class OrderedList<T> : UnorderedList<T>, IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="OrderedList{T}"/> class that contains the sorted elements
-    /// of the specified collection. Equal elements keep their order in the collection.
+    /// Initializes a new instance of the <see cref="OrderedList{T}"/> class with the elements of a sequence, sorted by the specified comparer.
     /// </summary>
-    /// <param name="collection">The collection whose elements are copied to the new list.</param>
-    /// <param name="comparer">The comparer to use for comparing elements, or <see langword="null"/> to use <see cref="Comparer{T}.Default"/>.</param>
+    /// <param name="collection">The elements to copy. They do not have to be sorted; equal elements keep their relative order.</param>
+    /// <param name="comparer">The comparer to use, or <see langword="null"/> for <see cref="Comparer{T}.Default"/>.</param>
     /// <exception cref="ArgumentNullException"><paramref name="collection"/> is <see langword="null"/>.</exception>
     public OrderedList(IEnumerable<T> collection, IComparer<T>? comparer)
         : this(0, comparer)
@@ -132,8 +144,9 @@ public class OrderedList<T> : UnorderedList<T>, IList<T>, IReadOnlyList<T>
     public IComparer<T> Comparer { get; }
 
     /// <summary>
-    /// Gets the specialized search implementation for <typeparamref name="T"/>, or <see langword="null"/>
-    /// when none is available. One is resolved only when <see cref="Comparer"/> is <see cref="Comparer{T}.Default"/>.
+    /// Gets the specialized search the list uses for <typeparamref name="T"/>, or <see langword="null"/> when none is available. This is
+    /// informational; the list uses it automatically. One is resolved only when <see cref="Comparer"/> is <see cref="Comparer{T}.Default"/> and the
+    /// element type is supported by <see cref="HotMethodResolver"/>.
     /// </summary>
     public IHotMethod<T>? HotMethod { get; }
 
@@ -141,23 +154,26 @@ public class OrderedList<T> : UnorderedList<T>, IList<T>, IReadOnlyList<T>
     private bool CompareByDefault => this.comparerIsDefault && (typeof(T).IsValueType || !TypeIsComparable);
 
     /// <summary>
-    /// Adds an element while maintaining sorted order.
-    /// Elements equal to existing elements are inserted after them.
-    /// <br/>O(n) operation (O(log n) comparisons).
+    /// Inserts an element at its sorted position, after any equal elements. O(log n) comparisons and O(n) moves.
     /// </summary>
-    /// <param name="value">The value to add.</param>
+    /// <param name="value">The element to add.</param>
+    /// <remarks>
+    /// To add many elements, use an <c>AddRange</c> overload: it sorts the batch once and merges it.
+    /// </remarks>
     public new void Add(T value)
     {
         base.Insert(this.UpperBoundExclusiveCore(value, 0, this.size), value);
     }
 
     /// <summary>
-    /// Adds the elements of the specified collection while maintaining sorted order.
-    /// Added elements are placed after existing equal elements and keep their relative order.
+    /// Adds the elements of a sequence at their sorted positions, after any equal elements. Equal added elements keep their relative order.
     /// </summary>
-    /// <param name="collection">The collection whose elements are added. It may be this list.</param>
+    /// <param name="collection">The elements to add. They do not have to be sorted. It may be this list.</param>
     /// <exception cref="ArgumentNullException"><paramref name="collection"/> is <see langword="null"/>.</exception>
-    /// <remarks>If the comparer throws, the list stays sorted but may contain only some of the added elements.</remarks>
+    /// <remarks>
+    /// An <see cref="ICollection{T}"/> is sorted and merged as one batch; other sequences are added one element at a time. If the comparer throws,
+    /// the list stays sorted but may contain only some of the added elements.
+    /// </remarks>
     public new void AddRange(IEnumerable<T> collection)
     {
         ArgumentNullException.ThrowIfNull(collection);
@@ -181,12 +197,13 @@ public class OrderedList<T> : UnorderedList<T>, IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Adds the elements of the specified array while maintaining sorted order.
-    /// Added elements are placed after existing equal elements and keep their relative order.
+    /// Adds the elements of an array at their sorted positions, after any equal elements. Equal added elements keep their relative order.
     /// </summary>
-    /// <param name="array">The array whose elements are added.</param>
+    /// <param name="array">The elements to add. They do not have to be sorted, and the array is not changed.</param>
     /// <exception cref="ArgumentNullException"><paramref name="array"/> is <see langword="null"/>.</exception>
-    /// <remarks>If the comparer throws, the list stays sorted but may contain only some of the added elements.</remarks>
+    /// <remarks>
+    /// If the comparer throws, the list stays sorted but may contain only some of the added elements.
+    /// </remarks>
     public new void AddRange(T[] array)
     {
         ArgumentNullException.ThrowIfNull(array);
@@ -194,11 +211,12 @@ public class OrderedList<T> : UnorderedList<T>, IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Adds the elements of the specified span while maintaining sorted order.
-    /// Added elements are placed after existing equal elements and keep their relative order.
+    /// Adds the elements of a span at their sorted positions, after any equal elements. Equal added elements keep their relative order.
     /// </summary>
-    /// <param name="source">The span whose elements are added. It may overlap the elements of this list.</param>
-    /// <remarks>If the comparer throws, the list stays sorted but may contain only some of the added elements.</remarks>
+    /// <param name="source">The elements to add. They do not have to be sorted. The span may overlap the elements of this list.</param>
+    /// <remarks>
+    /// If the comparer throws, the list stays sorted but may contain only some of the added elements.
+    /// </remarks>
     public new void AddRange(ReadOnlySpan<T> source)
     {
         if (!source.IsEmpty)
@@ -210,8 +228,7 @@ public class OrderedList<T> : UnorderedList<T>, IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Not supported: inserting at an arbitrary index would break the sort order.
-    /// Use <see cref="Add(T)"/> instead.
+    /// Not supported: inserting at an arbitrary index would break the sort order. Use <see cref="Add(T)"/> instead.
     /// </summary>
     /// <param name="index">Not used.</param>
     /// <param name="item">The value that would have been inserted.</param>
@@ -220,25 +237,24 @@ public class OrderedList<T> : UnorderedList<T>, IList<T>, IReadOnlyList<T>
         => throw new InvalidOperationException("Elements cannot be inserted at an arbitrary index in an ordered list.");
 
     /// <summary>
-    /// Searches for the first element that compares equal to the specified value.
-    /// <br/>O(log n) operation.
+    /// Searches for the first element equal to the specified value. O(log n).
     /// </summary>
     /// <param name="value">The value to search for.</param>
-    /// <returns>
-    /// The index of the first matching element, or the bitwise complement of the index at which
-    /// <paramref name="value"/> would be inserted if no matching element exists.
-    /// </returns>
+    /// <returns>The index of the first match. If there is none, a negative number: the bitwise complement (<c>~</c>) of the index at which
+    /// <paramref name="value"/> would be inserted.</returns>
+    /// <remarks>
+    /// Use <see cref="IndexOf(T)"/> when only -1 is needed for a missing value.
+    /// </remarks>
     public int BinarySearch(T value)
     {
         return this.IndexOfFirstCore(value);
     }
 
     /// <summary>
-    /// Gets the index of the first element equal to or greater than the specified value.
-    /// <br/>O(log n) operation.
+    /// Gets the index of the first element greater than or equal to the specified value. O(log n).
     /// </summary>
-    /// <param name="value">The value to search for.</param>
-    /// <returns>The index, or -1 if all elements are less than the specified value.</returns>
+    /// <param name="value">The value to search for. It does not have to exist in the list.</param>
+    /// <returns>The index, or -1 if every element is less than <paramref name="value"/> or the list is empty.</returns>
     public int GetLowerBound(T value)
     {
         var index = this.LowerBoundCore(value);
@@ -246,22 +262,21 @@ public class OrderedList<T> : UnorderedList<T>, IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Gets the index of the last element equal to or less than the specified value.
-    /// <br/>O(log n) operation.
+    /// Gets the index of the last element less than or equal to the specified value. O(log n).
     /// </summary>
-    /// <param name="value">The value to search for.</param>
-    /// <returns>The index, or -1 if all elements are greater than the specified value.</returns>
+    /// <param name="value">The value to search for. It does not have to exist in the list.</param>
+    /// <returns>The index (inclusive), or -1 if every element is greater than <paramref name="value"/> or the list is empty.</returns>
     public int GetUpperBound(T value)
     {
         return this.UpperBoundExclusiveCore(value, 0, this.size) - 1;
     }
 
     /// <summary>
-    /// Returns the half-open range containing all elements that compare equal to the specified value.
-    /// <br/>O(log n) operation.
+    /// Gets the range of all elements equal to the specified value. O(log n).
     /// </summary>
     /// <param name="value">The value to locate.</param>
-    /// <returns>A range in the form [Start, End), or (-1, -1) if the value is not found.</returns>
+    /// <returns>The half-open range [<c>Start</c>, <c>End</c>), so that <c>End - Start</c> is the number of matches, or (-1, -1) if the value is not
+    /// found.</returns>
     public (int Start, int End) RangeOf(T value)
     {
         var start = this.IndexOfFirstCore(value);
@@ -275,8 +290,7 @@ public class OrderedList<T> : UnorderedList<T>, IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Determines whether the list contains an element that compares equal to the specified value.
-    /// <br/>O(log n) operation.
+    /// Determines whether the list contains an element equal to the specified value, by binary search. O(log n).
     /// </summary>
     /// <param name="value">The value to locate.</param>
     /// <returns><see langword="true"/> if the value is found; otherwise, <see langword="false"/>.</returns>
@@ -286,8 +300,7 @@ public class OrderedList<T> : UnorderedList<T>, IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Removes the first element that compares equal to the specified value.
-    /// <br/>O(n) operation (O(log n) comparisons).
+    /// Removes the first element equal to the specified value. O(log n) comparisons and O(n) moves.
     /// </summary>
     /// <param name="value">The value to remove.</param>
     /// <returns><see langword="true"/> if an element was removed; otherwise, <see langword="false"/>.</returns>
@@ -321,11 +334,10 @@ public class OrderedList<T> : UnorderedList<T>, IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Returns the index of the first element that compares equal to the specified value.
-    /// <br/>O(log n) operation.
+    /// Finds the first element equal to the specified value, by binary search. O(log n).
     /// </summary>
     /// <param name="value">The value to locate.</param>
-    /// <returns>The first matching index, or -1 if the value is not found.</returns>
+    /// <returns>The zero-based index of the first match, or -1 if the value is not found.</returns>
     public new int IndexOf(T value)
     {
         var index = this.IndexOfFirstCore(value);

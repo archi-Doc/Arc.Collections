@@ -14,17 +14,33 @@ namespace Arc.Collections;
 #pragma warning disable SA1642 // Constructor summary documentation should begin with standard text
 
 /// <summary>
-/// Represents a sorted collection that allows duplicate elements.<br/>
-/// Uses <see cref="OrderedMultiMap{TKey, TValue}"/> as the underlying Red-Black Tree
-/// and duplicate-group linked-list implementation.
+/// A sorted collection that keeps duplicate elements, backed by <see cref="OrderedMultiMap{TKey, TValue}"/> (a red-black tree with a linked list per
+/// duplicate element).
 /// </summary>
 /// <typeparam name="T">The type of elements in the collection.</typeparam>
 /// <remarks>
-/// Equal elements are kept in insertion order. Null elements are supported and ordered as in
-/// <see cref="OrderedMultiMap{TKey, TValue}"/>.
-/// Active nodes passed to node operations must belong to this collection; ownership is not checked.
-/// Advancing an enumerator after the collection is modified throws <see cref="InvalidOperationException"/>.
+/// <b>Use when:</b> You need all elements, including duplicates, in sort order with O(log n) insertion and removal. Use <see cref="OrderedSet{T}"/>
+/// for unique elements and <see cref="OrderedList{T}"/> for access by index.<br/>
+/// <b>Duplicates:</b> Equal elements are kept in insertion order. <see cref="Remove(T)"/> removes the oldest one, <see cref="RemoveAll(T)"/> removes
+/// all of them, and <see cref="GetCount(T)"/> counts them.<br/>
+/// <b>Order:</b> Ascending by <see cref="Comparer"/>, or descending when created with <c>reverse: true</c>. Elements are equal when the comparer
+/// returns 0; <c>Equals</c> is not used.<br/>
+/// <b>Null elements:</b> Supported, and ordered as null keys are in <see cref="OrderedMultiMap{TKey, TValue}"/>.<br/>
+/// <b>Nodes:</b> The collection exposes the nodes of its underlying map; the element is <see cref="OrderedMultiMap{TKey, TValue}.Node.Key"/>, and the
+/// node value is unused. Pass only nodes of this collection to node operations: ownership is not checked.<br/>
+/// <b>Enumeration:</b> In sort order, without allocation when <c>foreach</c> is used on the concrete type. Advancing an enumerator after the
+/// collection is modified throws <see cref="InvalidOperationException"/>.<br/>
+/// <b>Thread safety:</b> Concurrent reads are safe while no thread writes; otherwise, synchronize all access.
 /// </remarks>
+/// <example>
+/// <code>
+/// var set = new OrderedMultiSet&lt;int&gt;(new[] { 2, 1, 2 });
+/// Console.WriteLine(string.Join(", ", set)); // 1, 2, 2
+/// Console.WriteLine(set.GetCount(2)); // 2
+/// set.Remove(2); // Removes one of the two.
+/// Console.WriteLine(set.Count); // 2
+/// </code>
+/// </example>
 public class OrderedMultiSet<T> : IEnumerable<T>
 {
     private const byte DummyValue = 0;
@@ -32,7 +48,7 @@ public class OrderedMultiSet<T> : IEnumerable<T>
     private readonly OrderedMultiMap<T, byte> map;
 
     /// <summary>
-    /// Initializes an empty collection.
+    /// Initializes an empty collection that uses the default comparer.
     /// </summary>
     /// <param name="reverse"><see langword="true"/> to sort in descending order.</param>
     public OrderedMultiSet(bool reverse = false)
@@ -43,17 +59,17 @@ public class OrderedMultiSet<T> : IEnumerable<T>
     /// <summary>
     /// Initializes an empty collection with the specified comparer.
     /// </summary>
-    /// <param name="comparer">The comparer to use, or <see langword="null"/> for the default comparer.</param>
-    /// <param name="reverse"><see langword="true"/> to sort in descending order.</param>
+    /// <param name="comparer">The comparer to use, or <see langword="null"/> for <see cref="Comparer{T}.Default"/>.</param>
+    /// <param name="reverse"><see langword="true"/> to sort in descending order, that is, in the reverse of the comparer's order.</param>
     public OrderedMultiSet(IComparer<T>? comparer, bool reverse = false)
     {
         this.map = new OrderedMultiMap<T, byte>(comparer, reverse);
     }
 
     /// <summary>
-    /// Initializes a collection from the specified sequence.
+    /// Initializes a collection with the elements of a sequence, including duplicates, using the default comparer.
     /// </summary>
-    /// <param name="collection">The collection whose elements are copied.</param>
+    /// <param name="collection">The elements to copy.</param>
     /// <param name="reverse"><see langword="true"/> to sort in descending order.</param>
     /// <exception cref="ArgumentNullException"><paramref name="collection"/> is <see langword="null"/>.</exception>
     public OrderedMultiSet(IEnumerable<T> collection, bool reverse = false)
@@ -62,10 +78,10 @@ public class OrderedMultiSet<T> : IEnumerable<T>
     }
 
     /// <summary>
-    /// Initializes a collection from the specified sequence and comparer.
+    /// Initializes a collection with the elements of a sequence, including duplicates, and the specified comparer.
     /// </summary>
-    /// <param name="collection">The collection whose elements are copied.</param>
-    /// <param name="comparer">The comparer to use, or <see langword="null"/> for the default comparer.</param>
+    /// <param name="collection">The elements to copy.</param>
+    /// <param name="comparer">The comparer to use, or <see langword="null"/> for <see cref="Comparer{T}.Default"/>.</param>
     /// <param name="reverse"><see langword="true"/> to sort in descending order.</param>
     /// <exception cref="ArgumentNullException"><paramref name="collection"/> is <see langword="null"/>.</exception>
     public OrderedMultiSet(IEnumerable<T> collection, IComparer<T>? comparer, bool reverse = false)
@@ -92,7 +108,7 @@ public class OrderedMultiSet<T> : IEnumerable<T>
     public IComparer<T> Comparer => this.map.Comparer;
 
     /// <summary>
-    /// Gets a value indicating whether the collection is sorted in reverse order.
+    /// Gets a value indicating whether the collection is sorted in descending order.
     /// </summary>
     public bool IsReversed => this.map.IsReversed;
 
@@ -115,19 +131,19 @@ public class OrderedMultiSet<T> : IEnumerable<T>
     }
 
     /// <summary>
-    /// Adds an element and returns the created node. A duplicate is placed after the existing occurrences of the element.
+    /// Adds an element. A duplicate is placed after the existing equal elements.
     /// </summary>
     /// <param name="item">The element.</param>
-    /// <returns>The node that holds the element.</returns>
+    /// <returns>The new node that holds the element.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public OrderedMultiMap<T, byte>.Node Add(T item)
         => this.map.Add(item, DummyValue).Node;
 
     /// <summary>
-    /// Adds an element by reusing an unused node when possible.
+    /// Adds an element, storing it in an unused node instead of allocating one. A duplicate is placed after the existing equal elements.
     /// </summary>
     /// <param name="item">The element.</param>
-    /// <param name="reuse">A node to hold the new element if it is unused; otherwise, a new node is allocated.</param>
+    /// <param name="reuse">A removed node. If it is still in use, it is left untouched and a new node is allocated.</param>
     /// <returns>The node that holds the element.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public OrderedMultiMap<T, byte>.Node Add(T item, OrderedMultiMap<T, byte>.Node reuse)
@@ -143,16 +159,16 @@ public class OrderedMultiSet<T> : IEnumerable<T>
         => this.map.ContainsKey(item);
 
     /// <summary>
-    /// Finds the first node with the specified element.
+    /// Finds the oldest node that holds the specified element.
     /// </summary>
     /// <param name="item">The element.</param>
-    /// <returns>The first matching node, or <see langword="null"/> if not found.</returns>
+    /// <returns>The first matching node in sort order, whose <c>Key</c> is the stored element, or <see langword="null"/> if not found.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public OrderedMultiMap<T, byte>.Node? FindFirstNode(T? item)
         => this.map.FindFirstNode(item);
 
     /// <summary>
-    /// Removes the first occurrence of the specified element.
+    /// Removes one element: the oldest one equal to the specified element. Use <see cref="RemoveAll(T)"/> to remove every duplicate.
     /// </summary>
     /// <param name="item">The element.</param>
     /// <returns><see langword="true"/> if an element was removed; otherwise, <see langword="false"/>.</returns>
@@ -161,23 +177,26 @@ public class OrderedMultiSet<T> : IEnumerable<T>
         => this.map.Remove(item);
 
     /// <summary>
-    /// Removes the specified node. An unused node is ignored.
+    /// Removes the specified node without searching for its element. An unused node is ignored.
     /// </summary>
-    /// <param name="node">The node.</param>
-    /// <remarks>The removed node becomes unused and can be reused with <see cref="Add(T, OrderedMultiMap{T, byte}.Node)"/>.</remarks>
+    /// <param name="node">A node of this collection. Ownership is not checked.</param>
+    /// <remarks>
+    /// The removed node becomes unused and can be reused with <see cref="Add(T, OrderedMultiMap{T, byte}.Node)"/>.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void RemoveNode(OrderedMultiMap<T, byte>.Node node)
         => this.map.RemoveNode(node);
 
     /// <summary>
-    /// Changes the element stored in an active node, keeping the same node object.
-    /// The node is placed after the existing occurrences of the new element.
+    /// Replaces the element stored in an active node, keeping the same node object. The node is moved after the existing equal elements.
     /// </summary>
-    /// <param name="node">The node.</param>
+    /// <param name="node">An active node of this collection.</param>
     /// <param name="key">The new element.</param>
-    /// <returns><see langword="true"/> if the element was changed; <see langword="false"/> if the node is unused
-    /// or <paramref name="key"/> compares equal to the current element.</returns>
-    /// <remarks>If the comparer throws, the set is unchanged.</remarks>
+    /// <returns><see langword="true"/> if the element was changed; <see langword="false"/> if the node is unused or <paramref name="key"/> compares
+    /// equal to the current element (the stored element is kept).</returns>
+    /// <remarks>
+    /// If the comparer throws, the collection is unchanged.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool SetNodeKey(OrderedMultiMap<T, byte>.Node node, T key)
         => this.map.SetNodeKey(node, key);
@@ -221,10 +240,10 @@ public class OrderedMultiSet<T> : IEnumerable<T>
     }
 
     /// <summary>
-    /// Counts occurrences of the specified element.
+    /// Counts the elements equal to the specified element. It takes O(log n + d) time for d matches.
     /// </summary>
     /// <param name="item">The element.</param>
-    /// <returns>The number of matching elements.</returns>
+    /// <returns>The number of matching elements, or 0 if there are none.</returns>
     public int GetCount(T? item)
     {
         var count = 0;
@@ -239,7 +258,7 @@ public class OrderedMultiSet<T> : IEnumerable<T>
     }
 
     /// <summary>
-    /// Removes all occurrences of the specified element.
+    /// Removes every element equal to the specified element.
     /// </summary>
     /// <param name="item">The element.</param>
     /// <returns>The number of elements removed.</returns>
@@ -265,7 +284,7 @@ public class OrderedMultiSet<T> : IEnumerable<T>
     }
 
     /// <summary>
-    /// Gets the first node equal to or after the specified value in sort order.
+    /// Gets the first node at or after the specified value in sort order. The value itself does not have to exist.
     /// </summary>
     /// <param name="value">The value.</param>
     /// <returns>The first node at or after <paramref name="value"/> in sort order, or <see langword="null"/> if none exists.</returns>
@@ -274,7 +293,7 @@ public class OrderedMultiSet<T> : IEnumerable<T>
         => this.map.GetLowerBound(value);
 
     /// <summary>
-    /// Gets the last node equal to or before the specified value in sort order.
+    /// Gets the last node at or before the specified value in sort order. The value itself does not have to exist.
     /// </summary>
     /// <param name="value">The value.</param>
     /// <returns>The last node at or before <paramref name="value"/> in sort order, or <see langword="null"/> if none exists.</returns>
@@ -283,20 +302,22 @@ public class OrderedMultiSet<T> : IEnumerable<T>
         => this.map.GetUpperBound(value);
 
     /// <summary>
-    /// Gets the nodes delimiting the inclusive range between two values in sort order.
+    /// Gets the first and last nodes of the inclusive range between two values, including duplicates. To visit the range, follow <c>Next</c> from
+    /// <c>Lower</c> through <c>Upper</c>.
     /// </summary>
     /// <param name="lower">The bound that comes first in sort order (the larger value when the collection is reversed).</param>
     /// <param name="upper">The bound that comes last in sort order (the smaller value when the collection is reversed).</param>
-    /// <returns>The first node at or after <paramref name="lower"/> and the last node at or before <paramref name="upper"/> in sort order, or <c>(null, null)</c> if the range is empty.</returns>
+    /// <returns><c>Lower</c>: the first node at or after <paramref name="lower"/>. <c>Upper</c>: the last node at or before <paramref name="upper"/>.
+    /// Both are <see langword="null"/> if the range is empty.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public (OrderedMultiMap<T, byte>.Node? Lower, OrderedMultiMap<T, byte>.Node? Upper) GetRange(T? lower, T? upper)
         => this.map.GetRange(lower, upper);
 
     /// <summary>
-    /// Enumerates nodes matching the specified element in insertion order, without allocation.
+    /// Enumerates the nodes that hold the specified element, in insertion order, without allocation.
     /// </summary>
     /// <param name="item">The element.</param>
-    /// <returns>An allocation-free enumerable over the matching nodes.</returns>
+    /// <returns>A struct for <c>foreach</c>. It is empty if the element does not exist.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public OrderedMultiMap<T, byte>.NodeEnumerable EnumerateNodes(T? item)
         => this.map.EnumerateNodes(item);
@@ -312,9 +333,9 @@ public class OrderedMultiSet<T> : IEnumerable<T>
     #region Enumerator
 
     /// <summary>
-    /// Returns an allocation-free enumerator.
+    /// Returns a struct enumerator over the elements in sort order, for use by <c>foreach</c>.
     /// </summary>
-    /// <returns>An enumerator for the collection.</returns>
+    /// <returns>An enumerator positioned before the first element.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Enumerator GetEnumerator()
         => new(this.map);
@@ -360,7 +381,8 @@ public class OrderedMultiSet<T> : IEnumerable<T>
         /// <summary>
         /// Advances the enumerator to the next element.
         /// </summary>
-        /// <returns><see langword="true"/> if the enumerator was advanced; otherwise, <see langword="false"/>.</returns>
+        /// <returns><see langword="true"/> if the enumerator was advanced; <see langword="false"/> if it passed the end.</returns>
+        /// <exception cref="InvalidOperationException">The collection was modified after the enumerator was created.</exception>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool MoveNext()
             => this.enumerator.MoveNext();
