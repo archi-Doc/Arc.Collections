@@ -6,21 +6,27 @@ using System.Runtime.CompilerServices;
 namespace Arc.Collections;
 
 /// <summary>
-/// Provides cached object instances for integer tags from 0 through 255.
+/// A cached object that represents an integer tag from 0 to 255, for storing a small number in an <c>object</c> field without boxing.
 /// </summary>
 /// <remarks>
-/// <see cref="FromTag(int)" /> reuses one instance per tag, avoiding boxing.
+/// Each tag has exactly one instance, so instances can be compared by reference. All members are thread-safe.
 /// </remarks>
+/// <example>
+/// <code>
+/// object field = TagObject.FromTag(3); // No allocation.
+/// Console.WriteLine(TagObject.ToTag(field)); // 3
+/// Console.WriteLine(TagObject.ToTag("other") == TagObject.InvalidTag); // True
+/// </code>
+/// </example>
 public sealed class TagObject
 {
     /// <summary>
-    /// The number of supported tag values (the exclusive upper bound of a tag).<br/>
-    /// Valid tags are in the range <c>0</c> to <c>255</c>.
+    /// The number of tags. Valid tags are 0 to <c>TagCount - 1</c>.
     /// </summary>
     public const int TagCount = 256;
 
     /// <summary>
-    /// Represents an invalid or unresolved tag value.
+    /// The value <see cref="ToTag(object?)"/> returns for an object that is not a <see cref="TagObject"/>.
     /// </summary>
     public const int InvalidTag = -1;
 
@@ -36,29 +42,26 @@ public sealed class TagObject
     }
 
     /// <summary>
-    /// Gets the cached <see cref="TagObject"/> instance for the specified tag.
+    /// Gets the shared object for the specified tag.
     /// </summary>
-    /// <param name="tag">The tag value to resolve, from <c>0</c> to <c>255</c>.</param>
-    /// <returns>The cached object associated with <paramref name="tag"/>.</returns>
+    /// <param name="tag">The tag, from 0 to 255.</param>
+    /// <returns>The same instance for every call with the same tag.</returns>
     /// <exception cref="IndexOutOfRangeException"><paramref name="tag"/> is negative or not less than <see cref="TagCount"/>.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static TagObject FromTag(int tag)
         => TagObjects[tag];
 
     /// <summary>
-    /// Extracts the tag value from an object created by <see cref="FromTag(int)"/>.
+    /// Gets the tag of an object created by <see cref="FromTag(int)"/>.
     /// </summary>
-    /// <param name="obj">The object to inspect.</param>
-    /// <returns>
-    /// The embedded tag value when <paramref name="obj"/> is a <see cref="TagObject"/>;
-    /// otherwise, <see cref="InvalidTag"/>.
-    /// </returns>
+    /// <param name="obj">The object to inspect, which may be <see langword="null"/>.</param>
+    /// <returns>The tag, or <see cref="InvalidTag"/> if <paramref name="obj"/> is not a <see cref="TagObject"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int ToTag(object? obj)
         => obj is TagObject tagObject ? tagObject.Tag : InvalidTag;
 
     /// <summary>
-    /// Gets the tag value represented by this cached instance.
+    /// Gets the tag of this object.
     /// </summary>
     public int Tag { get; }
 

@@ -16,19 +16,40 @@ using System.Runtime.CompilerServices;
 namespace Arc.Collections;
 
 /// <summary>
-/// Represents a doubly linked list.
+/// A doubly linked list whose nodes can be moved, removed, and added again without allocation. Comparable to <see cref="LinkedList{T}"/>.
 /// </summary>
 /// <typeparam name="T">The type of elements in the list.</typeparam>
 /// <remarks>
-/// A removed node is detached and can be added to a list again, which avoids allocating a new node.
-/// Values are compared with <see cref="EqualityComparer{T}.Default"/>.<br/>
-/// Enumeration detects structural modifications (adding, removing or moving nodes, and clearing the list);
-/// changing a node's value through <see cref="Node.ValueRef"/> or <see cref="Node.UnsafeChangeValue"/> does not invalidate enumerators.
+/// <b>Use when:</b> Elements are inserted, removed, or moved at known positions, for example in an LRU list. Unlike <see cref="LinkedList{T}"/>, it
+/// has <see cref="MoveToFirst(Node)"/> and <see cref="MoveToLast(Node)"/>.<br/>
+/// <b>Nodes:</b> <c>AddFirst</c>, <c>AddLast</c>, <c>AddBefore</c>, and <c>AddAfter</c> return the new <see cref="Node"/>, or accept a detached one.
+/// Removing a node detaches it (<see cref="Node.List"/> becomes <see langword="null"/>, and the value is kept); add it again to avoid an allocation.
+/// Unlike the nodes of the tree collections, ownership is checked: passing a node of another list, or adding a node that is still in a list, throws
+/// <see cref="InvalidOperationException"/>.<br/>
+/// <b>Duplicates and nulls:</b> Both are allowed. Searches are linear and use <see cref="EqualityComparer{T}.Default"/>.<br/>
+/// <b>Complexity:</b> Operations given a node are O(1); operations given a value are O(n).<br/>
+/// <b>Enumeration:</b> From first to last. Structural changes (adding, removing, or moving nodes, and clearing the list) make enumerators throw
+/// <see cref="InvalidOperationException"/>; changing a value through <see cref="Node.ValueRef"/> or <see cref="Node.UnsafeChangeValue"/> does
+/// not.<br/>
+/// <b>Thread safety:</b> Concurrent reads are safe while no thread writes; otherwise, synchronize all access.
 /// </remarks>
+/// <example>
+/// <code>
+/// var list = new UnorderedLinkedList&lt;string&gt;();
+/// var a = list.AddLast("a");
+/// list.AddLast("b");
+/// list.MoveToLast(a);
+/// Console.WriteLine(string.Join(", ", list)); // b, a
+///
+/// list.Remove(a); // Detaches the node.
+/// list.AddFirst(a); // Adds the same node again.
+/// Console.WriteLine(string.Join(", ", list)); // a, b
+/// </code>
+/// </example>
 public class UnorderedLinkedList<T> : ICollection<T>, IReadOnlyCollection<T>, ICollection
 {
     /// <summary>
-    /// Represents a node in an <see cref="UnorderedLinkedList{T}"/>.
+    /// A node of an <see cref="UnorderedLinkedList{T}"/>. Nodes are created by the list and cannot be constructed directly.
     /// </summary>
     public sealed class Node
     {
@@ -44,7 +65,7 @@ public class UnorderedLinkedList<T> : ICollection<T>, IReadOnlyCollection<T>, IC
         }
 
         /// <summary>
-        /// Gets the list to which this node belongs, or <see langword="null"/> if detached.
+        /// Gets the list that contains this node, or <see langword="null"/> if the node is detached and can be added to a list.
         /// </summary>
         public UnorderedLinkedList<T>? List => this.list;
 
@@ -85,14 +106,14 @@ public class UnorderedLinkedList<T> : ICollection<T>, IReadOnlyCollection<T>, IC
         public T Value => this.value;
 
         /// <summary>
-        /// Gets a writable reference to the value contained in the node.
+        /// Gets a writable reference to the value contained in the node. Writing to it does not invalidate enumerators.
         /// </summary>
         public ref T ValueRef => ref this.value;
 
         /// <summary>
-        /// Changes the value without modifying the list structure.
+        /// Changes the value contained in the node. This does not invalidate enumerators.
         /// </summary>
-        /// <param name="value">The value.</param>
+        /// <param name="value">The new value.</param>
         public void UnsafeChangeValue(T value) => this.value = value;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -120,16 +141,16 @@ public class UnorderedLinkedList<T> : ICollection<T>, IReadOnlyCollection<T>, IC
     protected int version;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="UnorderedLinkedList{T}"/> class.
+    /// Initializes a new instance of the <see cref="UnorderedLinkedList{T}"/> class that is empty.
     /// </summary>
     public UnorderedLinkedList()
     {
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="UnorderedLinkedList{T}"/> class.
+    /// Initializes a new instance of the <see cref="UnorderedLinkedList{T}"/> class with the elements of a sequence, in the same order.
     /// </summary>
-    /// <param name="collection">The collection whose elements are copied to the new list.</param>
+    /// <param name="collection">The elements to copy.</param>
     /// <exception cref="ArgumentNullException"><paramref name="collection"/> is <see langword="null"/>.</exception>
     public UnorderedLinkedList(IEnumerable<T> collection)
     {
@@ -179,7 +200,7 @@ public class UnorderedLinkedList<T> : ICollection<T>, IReadOnlyCollection<T>, IC
     #region ICollection
 
     /// <summary>
-    /// Gets the number of elements in the collection.
+    /// Gets the number of elements in the list.
     /// </summary>
     public int Count => this.size;
 
@@ -319,11 +340,10 @@ public class UnorderedLinkedList<T> : ICollection<T>, IReadOnlyCollection<T>, IC
     }
 
     /// <summary>
-    /// Removes the first occurrence of the specified value.
-    /// <br/>O(n) operation.
+    /// Removes the first element equal to the specified value, using <see cref="EqualityComparer{T}.Default"/>. O(n).
     /// </summary>
     /// <param name="value">The value to remove.</param>
-    /// <returns><see langword="true"/> if the value was removed; otherwise, <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> if an element was removed; otherwise, <see langword="false"/>.</returns>
     public bool Remove(T value)
     {
         var node = this.Find(value);
@@ -341,9 +361,12 @@ public class UnorderedLinkedList<T> : ICollection<T>, IReadOnlyCollection<T>, IC
     #region Enumerator
 
     /// <summary>
-    /// Returns an enumerator that iterates through the collection.
+    /// Returns a struct enumerator over the values from first to last, for use by <c>foreach</c>.
     /// </summary>
-    /// <returns>An enumerator for the collection.</returns>
+    /// <returns>An enumerator positioned before the first element.</returns>
+    /// <remarks>
+    /// To visit nodes instead of values, start at <see cref="First"/> and follow <see cref="Node.Next"/>.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Enumerator GetEnumerator() => new(this);
 
@@ -715,9 +738,9 @@ public class UnorderedLinkedList<T> : ICollection<T>, IReadOnlyCollection<T>, IC
     }
 
     /// <summary>
-    /// Removes the specified node. The node is detached and can be reused.
+    /// Removes the specified node. O(1). The node is detached, keeps its value, and can be added to a list again.
     /// </summary>
-    /// <param name="node">The node in this list to remove.</param>
+    /// <param name="node">A node of this list.</param>
     /// <exception cref="ArgumentNullException"><paramref name="node"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="node"/> does not belong to this list.</exception>
     public void Remove(Node node)

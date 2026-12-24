@@ -15,16 +15,33 @@ using System.Threading;
 namespace Arc.Collections;
 
 /// <summary>
-/// Provides a thread-safe hash table with ordinal UTF-16 keys and span-based lookup.
+/// A thread-safe hash table with string keys, lock-free lookups, and lookup by span without allocating a key.
 /// </summary>
 /// <typeparam name="TValue">The type of values in the hashtable.</typeparam>
 /// <remarks>
-/// Writes are serialized by an internal lock. Lookups are lock-free and see each key either before or after a write;
-/// <see cref="Count"/> is updated separately and may briefly lag behind lookups.<br/>
-/// Keys are compared without text validation or normalization.
-/// TryAdd preserves existing values; AddOrUpdate replaces them. Members that take a string key throw <see cref="ArgumentNullException"/> for a <see langword="null"/> key; span keys are copied only on insertion.<br/>
-/// At most 2^29 + 1 (536,870,913) items can be stored; adding another key throws <see cref="InvalidOperationException"/>.
+/// <b>Use when:</b> Several threads share the table and most operations are lookups, for example to resolve names in parsed text. For single-threaded
+/// use, or to enumerate the entries, choose <see cref="Utf16UnorderedMap{TValue}"/>.<br/>
+/// <b>Keys:</b> Every key-taking member accepts <c>string</c> and <c>ReadOnlySpan&lt;char&gt;</c>. Compared by content (ordinal), without validation,
+/// normalization, or case folding. A span key is copied to a new string only when an entry is added. A <c>string</c> key is stored as is.<br/>
+/// <b>Existing keys:</b> <c>TryAdd</c> keeps the stored value and returns <see langword="false"/>; <c>AddOrUpdate</c> replaces it; <c>GetOrAdd</c>
+/// returns it.<br/>
+/// <b>Limits:</b> There is no indexer and no enumerator. <see cref="ToArray"/> and <see cref="ToKeyValuePairs"/> return snapshots.<br/>
+/// <b>Thread safety:</b> All members can be called concurrently. Writes take an internal lock; lookups do not, and see each key either before or
+/// after a concurrent write. <see cref="Count"/> is updated separately and may briefly lag behind lookups. Access to the values themselves is not
+/// synchronized.<br/>
+/// <b>Maximum size:</b> 2^29 + 1 (536,870,913) items. Adding another key throws <see cref="InvalidOperationException"/>.
 /// </remarks>
+/// <example>
+/// <code>
+/// var table = new Utf16Hashtable&lt;int&gt;();
+/// table.AddOrUpdate("alice", 1);
+/// Console.WriteLine(table.TryAdd("alice", 2)); // False: the value is kept.
+/// var bob = table.GetOrAdd("bob", static key =&gt; key.Length);
+/// Console.WriteLine(bob); // 3
+/// ReadOnlySpan&lt;char&gt; input = "id=alice";
+/// Console.WriteLine(table.TryGetValue(input.Slice(3), out var id) ? id : -1); // 1 (no key is allocated)
+/// </code>
+/// </example>
 public class Utf16Hashtable<TValue>
 {
     private const int MaximumCapacity = 1 << 30;
@@ -50,14 +67,14 @@ public class Utf16Hashtable<TValue>
     private int count;
 
     /// <summary>
-    /// Gets the number of items in the hashtable.
+    /// Gets the number of items in the hashtable. During concurrent writes the value may be slightly out of date.
     /// </summary>
     public int Count => Volatile.Read(ref this.count);
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="Utf16Hashtable{TValue}"/> class.
+    /// Initializes a new instance of the <see cref="Utf16Hashtable{TValue}"/> class that is empty.
     /// </summary>
-    /// <param name="capacity">The minimum number of items the hashtable can hold before it grows.</param>
+    /// <param name="capacity">The number of items the hashtable can hold before it grows for the first time.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="capacity"/> is negative or greater than 2^29 (536,870,912).</exception>
     public Utf16Hashtable(int capacity = 4)
     {
@@ -65,10 +82,12 @@ public class Utf16Hashtable<TValue>
     }
 
     /// <summary>
-    /// Gets an array containing all values, in no particular order.
+    /// Copies all values to a new array, in no particular order.
     /// </summary>
-    /// <returns>A snapshot of the current values, or an empty array when the hashtable is empty.</returns>
-    /// <remarks>The snapshot is taken under the write lock.</remarks>
+    /// <returns>A consistent snapshot of the values, or an empty array if the hashtable is empty.</returns>
+    /// <remarks>
+    /// The snapshot is taken under the write lock.
+    /// </remarks>
     public TValue[] ToArray()
     {
         using (this.lockObject.EnterScope())
@@ -95,10 +114,12 @@ public class Utf16Hashtable<TValue>
     }
 
     /// <summary>
-    /// Gets an array containing all key-value pairs, in no particular order.
+    /// Copies all key-value pairs to a new array, in no particular order.
     /// </summary>
-    /// <returns>A snapshot of the current key-value pairs, or an empty array when the hashtable is empty.</returns>
-    /// <remarks>The snapshot is taken under the write lock.</remarks>
+    /// <returns>A consistent snapshot of the pairs, or an empty array if the hashtable is empty.</returns>
+    /// <remarks>
+    /// The snapshot is taken under the write lock.
+    /// </remarks>
     public KeyValuePair<string, TValue>[] ToKeyValuePairs()
     {
         using (this.lockObject.EnterScope())
@@ -125,12 +146,12 @@ public class Utf16Hashtable<TValue>
     }
 
     /// <summary>
-    /// Attempts to add a key-value pair. An existing value is left unchanged.
+    /// Adds a key-value pair if the key does not already exist. An existing value is left unchanged.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <param name="value">The value.</param>
-    /// <returns><see langword="true"/> if the pair was added;
-    /// otherwise, <see langword="false"/> if the key already exists.</returns>
+    /// <param name="value">The value to store.</param>
+    /// <returns><see langword="true"/> if the pair was added; <see langword="false"/> if the key already exists.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">The key is absent and the hashtable already holds the maximum number of items.</exception>
     public bool TryAdd(string key, TValue value)
     {
@@ -139,12 +160,11 @@ public class Utf16Hashtable<TValue>
     }
 
     /// <summary>
-    /// Attempts to add a key-value pair. An existing value is left unchanged.
+    /// Adds a key-value pair if the key does not already exist. An existing value is left unchanged.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <param name="value">The value.</param>
-    /// <returns><see langword="true"/> if the pair was added;
-    /// otherwise, <see langword="false"/> if the key already exists.</returns>
+    /// <param name="key">The key. It is copied to a new string only when an entry is added.</param>
+    /// <param name="value">The value to store.</param>
+    /// <returns><see langword="true"/> if the pair was added; <see langword="false"/> if the key already exists.</returns>
     /// <exception cref="InvalidOperationException">The key is absent and the hashtable already holds the maximum number of items.</exception>
     public bool TryAdd(ReadOnlySpan<char> key, TValue value)
         => this.AddInternal(key, null, value, false);
@@ -153,7 +173,8 @@ public class Utf16Hashtable<TValue>
     /// Adds a key-value pair, or replaces the value if the key already exists.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <param name="value">The value.</param>
+    /// <param name="value">The value to store.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">The key is absent and the hashtable already holds the maximum number of items.</exception>
     public void AddOrUpdate(string key, TValue value)
     {
@@ -164,27 +185,27 @@ public class Utf16Hashtable<TValue>
     /// <summary>
     /// Adds a key-value pair, or replaces the value if the key already exists.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <param name="value">The value.</param>
+    /// <param name="key">The key. It is copied to a new string only when an entry is added.</param>
+    /// <param name="value">The value to store.</param>
     /// <exception cref="InvalidOperationException">The key is absent and the hashtable already holds the maximum number of items.</exception>
     public void AddOrUpdate(ReadOnlySpan<char> key, TValue value)
         => this.AddInternal(key, null, value, true);
 
     /// <summary>
-    /// Gets the value associated with the specified key, or adds a value created by <paramref name="valueFactory"/> if the key is absent.
+    /// Gets the value associated with the specified key, or adds a value created by a factory if the key does not exist.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <param name="valueFactory">The factory invoked to create the value when the key is absent.
-    /// It receives <paramref name="key"/>, which is stored.</param>
+    /// <param name="valueFactory">The function that creates the value. It receives <paramref name="key"/>.</param>
     /// <returns>The existing value, or the newly added value.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> or <paramref name="valueFactory"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="valueFactory"/> modified this hashtable in a way that invalidates the insertion,
     /// or the hashtable already holds the maximum number of items.</exception>
-    /// <remarks><paramref name="valueFactory"/> runs under the write lock, at most once per call and only while the key is absent;
-    /// other writers wait until it returns. It must not modify this hashtable. A modification that would invalidate the insertion
-    /// (to the same bucket, a resize, or <see cref="Clear"/>) throws <see cref="InvalidOperationException"/>.
-    /// If the factory throws or insertion fails, this call does not publish its value. Factory side effects are not rolled back,
-    /// and any created value is not disposed.</remarks>
+    /// <remarks>
+    /// The factory runs under the write lock, at most once per call and only while the key is absent; other writers wait until it returns, so keep it
+    /// short. It must not modify this hashtable. A modification that would invalidate the insertion (to the same bucket, a resize, or
+    /// <see cref="Clear"/>) throws <see cref="InvalidOperationException"/>. If the factory or the insertion throws, nothing is added; side effects of
+    /// the factory are not rolled back, and a created value is not disposed.
+    /// </remarks>
     public TValue GetOrAdd(string key, Func<string, TValue> valueFactory)
     {
         ArgumentNullException.ThrowIfNull(key);
@@ -199,20 +220,21 @@ public class Utf16Hashtable<TValue>
     }
 
     /// <summary>
-    /// Gets the value associated with the specified key, or adds a value created by <paramref name="valueFactory"/> if the key is absent.
+    /// Gets the value associated with the specified key, or adds a value created by a factory if the key does not exist.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <param name="valueFactory">The factory invoked to create the value when the key is absent.
-    /// It receives the copy of <paramref name="key"/> that is stored.</param>
+    /// <param name="key">The key. It is copied to a new string only when an entry is added.</param>
+    /// <param name="valueFactory">The function that creates the value. It receives the copy of <paramref name="key"/> that the hashtable
+    /// stores.</param>
     /// <returns>The existing value, or the newly added value.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="valueFactory"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="valueFactory"/> modified this hashtable in a way that invalidates the insertion,
     /// or the hashtable already holds the maximum number of items.</exception>
-    /// <remarks><paramref name="valueFactory"/> runs under the write lock, at most once per call and only while the key is absent;
-    /// other writers wait until it returns. It must not modify this hashtable. A modification that would invalidate the insertion
-    /// (to the same bucket, a resize, or <see cref="Clear"/>) throws <see cref="InvalidOperationException"/>.
-    /// If the factory throws or insertion fails, this call does not publish its value. Factory side effects are not rolled back,
-    /// and any created value is not disposed.</remarks>
+    /// <remarks>
+    /// The factory runs under the write lock, at most once per call and only while the key is absent; other writers wait until it returns, so keep it
+    /// short. It must not modify this hashtable. A modification that would invalidate the insertion (to the same bucket, a resize, or
+    /// <see cref="Clear"/>) throws <see cref="InvalidOperationException"/>. If the factory or the insertion throws, nothing is added; side effects of
+    /// the factory are not rolled back, and a created value is not disposed.
+    /// </remarks>
     public TValue GetOrAdd(ReadOnlySpan<char> key, Func<string, TValue> valueFactory)
     {
         ArgumentNullException.ThrowIfNull(valueFactory);
@@ -226,11 +248,12 @@ public class Utf16Hashtable<TValue>
     }
 
     /// <summary>
-    /// Attempts to get the value associated with the specified key.
+    /// Attempts to get the value associated with the specified key, without taking a lock.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <param name="value">When this method returns, the associated value if found; otherwise, the default value.</param>
+    /// <param name="value">When this method returns, the value associated with <paramref name="key"/> if found; otherwise, the default value.</param>
     /// <returns><see langword="true"/> if the key was found; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetValue(string key, [MaybeNullWhen(false)] out TValue value)
     {
@@ -239,26 +262,27 @@ public class Utf16Hashtable<TValue>
     }
 
     /// <summary>
-    /// Attempts to get the value associated with the specified key.
+    /// Attempts to get the value associated with the specified key, without taking a lock or allocating a key.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <param name="value">When this method returns, the associated value if found; otherwise, the default value.</param>
+    /// <param name="value">When this method returns, the value associated with <paramref name="key"/> if found; otherwise, the default value.</param>
     /// <returns><see langword="true"/> if the key was found; otherwise, <see langword="false"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetValue(ReadOnlySpan<char> key, [MaybeNullWhen(false)] out TValue value)
         => this.TryGetValue(key, out value, out _);
 
     /// <summary>
-    /// Determines whether the hashtable contains the specified key.
+    /// Determines whether the hashtable contains the specified key, without taking a lock.
     /// </summary>
     /// <param name="key">The key.</param>
     /// <returns><see langword="true"/> if the key is found; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool ContainsKey(string key)
         => this.TryGetValue(key, out _);
 
     /// <summary>
-    /// Determines whether the hashtable contains the specified key.
+    /// Determines whether the hashtable contains the specified key, without taking a lock or allocating a key.
     /// </summary>
     /// <param name="key">The key.</param>
     /// <returns><see langword="true"/> if the key is found; otherwise, <see langword="false"/>.</returns>
@@ -270,7 +294,8 @@ public class Utf16Hashtable<TValue>
     /// Attempts to remove the item with the specified key.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <returns><see langword="true"/> if the key was found and removed; otherwise, <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> if the item was removed; <see langword="false"/> if the key does not exist.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     public bool TryRemove(string key)
     {
         ArgumentNullException.ThrowIfNull(key);
@@ -278,11 +303,12 @@ public class Utf16Hashtable<TValue>
     }
 
     /// <summary>
-    /// Attempts to remove the item with the specified key.
+    /// Attempts to remove the item with the specified key, and returns its value.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <param name="value">When this method returns, the removed value if found; otherwise, the default value.</param>
-    /// <returns><see langword="true"/> if the key was found and removed; otherwise, <see langword="false"/>.</returns>
+    /// <param name="value">When this method returns, the removed value if the key was found; otherwise, the default value.</param>
+    /// <returns><see langword="true"/> if the item was removed; <see langword="false"/> if the key does not exist.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     public bool TryRemove(string key, [MaybeNullWhen(false)] out TValue value)
     {
         ArgumentNullException.ThrowIfNull(key);
@@ -293,16 +319,16 @@ public class Utf16Hashtable<TValue>
     /// Attempts to remove the item with the specified key.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <returns><see langword="true"/> if the key was found and removed; otherwise, <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> if the item was removed; <see langword="false"/> if the key does not exist.</returns>
     public bool TryRemove(ReadOnlySpan<char> key)
         => this.TryRemove(key, out _);
 
     /// <summary>
-    /// Attempts to remove the item with the specified key.
+    /// Attempts to remove the item with the specified key, and returns its value.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <param name="value">When this method returns, the removed value if found; otherwise, the default value.</param>
-    /// <returns><see langword="true"/> if the key was found and removed; otherwise, <see langword="false"/>.</returns>
+    /// <param name="value">When this method returns, the removed value if the key was found; otherwise, the default value.</param>
+    /// <returns><see langword="true"/> if the item was removed; <see langword="false"/> if the key does not exist.</returns>
     public bool TryRemove(ReadOnlySpan<char> key, [MaybeNullWhen(false)] out TValue value)
     {
         var hash = GetHashCode(key);
@@ -340,7 +366,7 @@ public class Utf16Hashtable<TValue>
     }
 
     /// <summary>
-    /// Removes all key-value pairs. The capacity is not reduced.
+    /// Removes all items. The capacity is unchanged.
     /// </summary>
     public void Clear()
     {

@@ -16,12 +16,22 @@ namespace Arc.Collections;
 // Ported from System.IO.Hashing.XxHash3.
 
 /// <summary>
-/// Provides a slim, allocation-free XXH3 (64-bit) implementation.
+/// Computes XXH3 64-bit hashes of byte and character spans without allocation.
 /// </summary>
 /// <remarks>
-/// Ported from <c>System.IO.Hashing.XxHash3</c>; <see cref="Hash64(ReadOnlySpan{byte}, long)"/> returns the same values as
-/// <c>XxHash3.HashToUInt64</c>. The hash is non-cryptographic. All members are stateless and thread-safe.
+/// <b>Use when:</b> You need a fast hash for hash tables, checksums, or change detection. The hash is not cryptographic; do not use it for
+/// security.<br/>
+/// <b>Compatibility:</b> <see cref="Hash64(ReadOnlySpan{byte}, long)"/> returns the same values as <c>System.IO.Hashing.XxHash3.HashToUInt64</c>, so
+/// its results can be stored. The character overloads hash the UTF-16 bytes in native byte order.<br/>
+/// <b>Thread safety:</b> All members are stateless and thread-safe.
 /// </remarks>
+/// <example>
+/// <code>
+/// ulong hash = XxHash3Slim.Hash64("abc"u8);
+/// ulong text = XxHash3Slim.Hash64("abc"); // The UTF-16 bytes, so it differs from the UTF-8 hash.
+/// ulong combined = XxHash3Slim.Combine(hash, text); // Depends on the argument order.
+/// </code>
+/// </example>
 [SkipLocalsInit]
 public static unsafe class XxHash3Slim
 {
@@ -105,11 +115,10 @@ public static unsafe class XxHash3Slim
     ];
 
     /// <summary>
-    /// Combines two hash values using a rotate-and-multiply mixing step.<br/>
-    /// The result depends on the argument order.
+    /// Combines two hash values with a rotate-and-multiply step. The result differs from that of <see cref="Combine(ulong, ulong)"/>.
     /// </summary>
     /// <param name="hash1">The first hash value.</param>
-    /// <param name="hash2">The second hash value.</param>
+    /// <param name="hash2">The second hash value. Exchanging the two values changes the result.</param>
     /// <returns>The combined hash value.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong CombineRotateMultiply(ulong hash1, ulong hash2)
@@ -128,11 +137,10 @@ public static unsafe class XxHash3Slim
     }
 
     /// <summary>
-    /// Combines two hash values using the XXH3 multiply-fold mixing step.<br/>
-    /// The result depends on the argument order.
+    /// Combines two hash values with the multiply-and-fold step of XXH3, for example to hash a value with several fields.
     /// </summary>
     /// <param name="hash1">The first hash value.</param>
-    /// <param name="hash2">The second hash value.</param>
+    /// <param name="hash2">The second hash value. Exchanging the two values changes the result.</param>
     /// <returns>The combined hash value.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong Combine(ulong hash1, ulong hash2)
@@ -144,10 +152,12 @@ public static unsafe class XxHash3Slim
         return Avalanche(mixed + hash1 + BitOperations.RotateLeft(hash2, 27));
     }
 
-    /// <summary>Computes the XXH3 64-bit hash of the provided data.</summary>
+    /// <summary>
+    /// Computes the XXH3 64-bit hash of a span of bytes.
+    /// </summary>
     /// <param name="source">The data to hash.</param>
-    /// <param name="seed">The seed value for this hash computation.</param>
-    /// <returns>The computed XXH3 64-bit hash.</returns>
+    /// <param name="seed">The seed. Different seeds give unrelated hash values for the same data.</param>
+    /// <returns>The hash value, equal to that of <c>System.IO.Hashing.XxHash3.HashToUInt64</c>.</returns>
     public static unsafe ulong Hash64(ReadOnlySpan<byte> source, long seed = 0)
     {
         uint length = (uint)source.Length;
@@ -173,19 +183,19 @@ public static unsafe class XxHash3Slim
     }
 
     /// <summary>
-    /// Computes the XXH3 64-bit hash of the UTF-16 code units in the specified span, using seed 0.
+    /// Computes the XXH3 64-bit hash of the UTF-16 code units of a span, with seed 0.
     /// </summary>
     /// <param name="source">The characters to hash.</param>
-    /// <returns>The hash of the characters' raw bytes in native byte order.</returns>
+    /// <returns>The hash value of the bytes of the characters in native byte order. It differs from the hash of the same text in UTF-8.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static unsafe ulong Hash64(ReadOnlySpan<char> source)
         => Hash64(MemoryMarshal.Cast<char, byte>(source));
 
     /// <summary>
-    /// Computes the XXH3 64-bit hash of the UTF-16 code units in the specified string, using seed 0.
+    /// Computes the XXH3 64-bit hash of the UTF-16 code units of a string, with seed 0.
     /// </summary>
     /// <param name="source">The string to hash.</param>
-    /// <returns>The hash of the string's raw character bytes in native byte order.</returns>
+    /// <returns>The hash value of the bytes of the characters in native byte order. It differs from the hash of the same text in UTF-8.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static unsafe ulong Hash64(string source)
         => Hash64(MemoryMarshal.Cast<char, byte>(source));

@@ -8,12 +8,24 @@ using System.Runtime.InteropServices;
 namespace Arc;
 
 /// <summary>
-/// Stores 256 bits of binary data with overlapping numeric field views.
+/// An immutable 256-bit value for identifiers and hashes. The fields are overlapping views of the same bytes, so the value can be read as two
+/// <see cref="System.UInt128"/> values, four <see cref="long"/> values, or eight <see cref="int"/> values.
 /// </summary>
 /// <remarks>
-/// Byte conversions use native byte order. Comparison is lexicographic over the signed
-/// 64-bit fields in field order, rather than unsigned 256-bit numeric order.
+/// <b>Byte order:</b> <see cref="Struct256(ReadOnlySpan{byte})"/>, <see cref="TryWriteBytes(Span{byte})"/>, and <see cref="AsSpan"/> use native byte
+/// order.<br/>
+/// <b>Sorting:</b> <see cref="CompareTo(Struct256)"/> compares <see cref="Long0"/> to <see cref="Long3"/> in order as signed values. This is a
+/// consistent order for sorted collections, but not an unsigned 256-bit numeric order.<br/>
+/// <b>Not a number:</b> There are no arithmetic operators.
 /// </remarks>
+/// <example>
+/// <code>
+/// var id = new Struct256(1, 2, 3, 4); // Long0 to Long3.
+/// Span&lt;byte&gt; bytes = stackalloc byte[Struct256.Length]; // 32
+/// id.TryWriteBytes(bytes);
+/// Console.WriteLine(new Struct256(bytes) == id); // True
+/// </code>
+/// </example>
 [StructLayout(LayoutKind.Explicit)]
 public readonly partial struct Struct256 : IEquatable<Struct256>, IComparable<Struct256>
 {

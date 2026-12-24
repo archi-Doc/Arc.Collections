@@ -7,9 +7,8 @@ using System.Runtime.CompilerServices;
 namespace Arc.Collections.HotMethod;
 
 /// <summary>
-/// Resolves specialized span bound searches and ordered-tree searches.<br/>
-/// The library never calls custom implementations of this interface: <see cref="HotMethodResolver"/>
-/// and the built-in collections use only the built-in resolver.
+/// The interface of the built-in resolver behind <see cref="HotMethodResolver"/>. There is no need to implement or call it: the library does not
+/// accept custom resolvers.
 /// </summary>
 public interface IHotMethodResolver
 {
@@ -30,13 +29,23 @@ public interface IHotMethodResolver
 }
 
 /// <summary>
-/// Selects the built-in specialized span and tree searches for supported types when the default comparer is used.<br/>
-/// Supported types: <see cref="byte"/>, <see cref="sbyte"/>, <see cref="ushort"/>, <see cref="short"/>,
-/// <see cref="uint"/>, <see cref="int"/>, <see cref="ulong"/>, <see cref="long"/>, <see cref="UInt128"/>,
-/// <see cref="Int128"/>, <see cref="float"/>, <see cref="double"/>, and <see cref="DateTime"/>.
-/// The returned implementations are stateless, thread-safe, and cached (calls with the same type arguments
-/// return the same instance); their ordering matches <see cref="Comparer{T}.Default"/>.
+/// Provides the specialized searches that the ordered collections use for primitive types with the default comparer. The collections select them
+/// automatically; call this class only to search your own sorted spans.
 /// </summary>
+/// <remarks>
+/// <b>Supported types:</b> <see cref="byte"/>, <see cref="sbyte"/>, <see cref="ushort"/>, <see cref="short"/>, <see cref="uint"/>, <see cref="int"/>,
+/// <see cref="ulong"/>, <see cref="long"/>, <see cref="UInt128"/>, <see cref="Int128"/>, <see cref="float"/>, <see cref="double"/>, and
+/// <see cref="DateTime"/>. For other types or comparers, the methods return <see langword="null"/>.<br/>
+/// <b>Thread safety:</b> The returned objects are stateless, cached, and thread-safe.
+/// </remarks>
+/// <example>
+/// <code>
+/// int[] sorted = [10, 20, 20, 30];
+/// IHotMethod&lt;int&gt;? method = HotMethodResolver.Get&lt;int&gt;(Comparer&lt;int&gt;.Default);
+/// Console.WriteLine(method!.LowerBound(sorted, 20)); // 1
+/// Console.WriteLine(method.UpperBoundExclusive(sorted, 20)); // 3
+/// </code>
+/// </example>
 public static class HotMethodResolver
 {
     /// <summary>

@@ -6,12 +6,18 @@ using System.Reflection;
 namespace Arc;
 
 /// <summary>
-/// Exposes version information for the entry assembly or a selected loaded assembly.
+/// Provides the version of the running application, or of another loaded assembly, as numbers and as text.
 /// </summary>
 /// <remarks>
-/// Values are read from the entry assembly on first use and stay 0.0.0 if it is unavailable.
-/// Updates are not synchronized; call <see cref="SetAssembly(string)"/> during startup.
+/// The version of the entry assembly is read on first use; it is 0.0.0 if there is no entry assembly. To use another assembly, call
+/// <see cref="SetAssembly(string)"/> during startup, because updates are not synchronized with readers.
 /// </remarks>
+/// <example>
+/// <code>
+/// Console.WriteLine(VersionHelper.VersionString); // For example 1.2.3
+/// VersionHelper.SetAssembly("Arc.Collections"); // Now the version of this library.
+/// </code>
+/// </example>
 public static class VersionHelper
 {
     static VersionHelper()
@@ -24,11 +30,13 @@ public static class VersionHelper
     }
 
     /// <summary>
-    /// Updates version information from the first loaded assembly whose name contains the specified text.
+    /// Switches to the version of the first loaded assembly whose simple name contains the specified text.
     /// </summary>
-    /// <param name="partialAssemblyName">A case-sensitive, ordinal substring of the assembly's simple name.</param>
+    /// <param name="partialAssemblyName">The text to find in the assembly name. The comparison is ordinal and case-sensitive.</param>
     /// <exception cref="ArgumentNullException"><paramref name="partialAssemblyName"/> is <see langword="null"/>.</exception>
-    /// <remarks>Leaves the current information unchanged if no matching assembly is loaded.</remarks>
+    /// <remarks>
+    /// The version does not change if no loaded assembly matches. An assembly that is referenced but not used yet may not be loaded.
+    /// </remarks>
     public static void SetAssembly(string partialAssemblyName)
     {
         ArgumentNullException.ThrowIfNull(partialAssemblyName);

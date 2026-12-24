@@ -10,28 +10,41 @@ using System.Threading;
 namespace Arc.Collections;
 
 /// <summary>
-/// Caches reusable objects by key and transfers ownership when they are retrieved.
+/// A thread-safe cache that lends out reusable objects by key. Taking an object removes it from the cache; the oldest object is evicted when the
+/// cache is full.
 /// </summary>
-/// <typeparam name="TKey">The type of the key used to retrieve an object from the cache.</typeparam>
-/// <typeparam name="TObject">The type of objects contained in the cache.</typeparam>
+/// <typeparam name="TKey">The type of the keys.</typeparam>
+/// <typeparam name="TObject">The type of the cached objects.</typeparam>
 /// <remarks>
-/// Stores at most one object per key and evicts the oldest cached object when full.
-/// Cache operations are thread-safe; callers manage objects they retrieve.
-/// Cached objects implementing <see cref="IDisposable" /> are disposed on eviction or cache disposal,
-/// synchronously under the cache lock: their <see cref="IDisposable.Dispose" /> may reenter the cache,
-/// but must not wait for another thread that uses it.
-/// An object rejected by <see cref="Lease.Return"/> is disposed after the lock is released.
+/// <b>Use when:</b> An object is expensive to create for a key (such as an initialized cipher) and must be used by one caller at a time. For
+/// interchangeable objects without a key, use <see cref="ObjectPool{T}"/>.<br/>
+/// <b>Ownership:</b> <see cref="TakeOrDefault(TKey)"/> transfers the object to the caller. <see cref="TryAdd(TKey, TObject)"/> transfers it to the
+/// cache only when it returns <see langword="true"/>. <see cref="CreateLease(TKey, TObject)"/> wraps the return in a <c>using</c> statement.<br/>
+/// <b>One object per key:</b> Adding an object for a key that is already cached fails and keeps the cached one.<br/>
+/// <b>Disposal:</b> Objects that implement <see cref="IDisposable"/> are disposed on eviction and when the cache is disposed, while the lock of the
+/// cache is held. Their <c>Dispose</c> may call the cache, but must not wait for another thread that uses it.<br/>
+/// <b>Thread safety:</b> All members can be called concurrently.
 /// </remarks>
+/// <example>
+/// <code>
+/// using var cache = new KeyedObjectCache&lt;string, StringBuilder&gt;(100);
+/// using (var lease = cache.CreateLease("key", cache.TakeOrDefault("key") ?? new StringBuilder()))
+/// {
+///     lease.Object!.Append("text"); // This caller has exclusive use of the object.
+/// } // Returns the object to the cache.
+///
+/// Console.WriteLine(cache.Count); // 1
+/// </code>
+/// </example>
 public sealed class KeyedObjectCache<TKey, TObject> : IDisposable
     where TKey : IEquatable<TKey>
 {
     /// <summary>
-    /// Returns an object to its cache when disposed.
+    /// Returns an object to its cache when disposed. Created by <see cref="CreateLease(TKey, TObject)"/>.
     /// </summary>
     /// <remarks>
-    /// Return or dispose a lease once. This readonly struct retains its fields after returning;
-    /// copies refer to the same object and must not be returned independently.
-    /// A default lease and the empty lease returned by <see cref="Return"/> are safe to dispose.
+    /// Return or dispose a lease exactly once. Copies count as the same lease, and disposing does not clear the struct, so disposing twice returns
+    /// the object twice. A default lease, a lease without an object, and the lease returned by <see cref="Return"/> are safe to dispose.
     /// </remarks>
     public readonly struct Lease : IDisposable
     {
@@ -46,7 +59,7 @@ public sealed class KeyedObjectCache<TKey, TObject> : IDisposable
         public readonly TKey Key;
 
         /// <summary>
-        /// The object held by this lease. Returning the lease does not change this field.
+        /// The leased object, or the default value if the lease is empty. Do not use it after the lease is disposed; the field is not cleared.
         /// </summary>
         public readonly TObject? Object;
 
@@ -61,13 +74,14 @@ public sealed class KeyedObjectCache<TKey, TObject> : IDisposable
         }
 
         /// <summary>
-        /// Returns the object to the cache (<see cref="Return"/> and <see cref="Dispose"/> are the same).<br/>
-        /// If the object cannot be cached,
-        /// it is disposed when it implements <see cref="IDisposable"/>.
+        /// Returns the object to the cache, like <see cref="Dispose"/>. If the cache does not accept the object, it is disposed when it implements
+        /// <see cref="IDisposable"/>.
         /// </summary>
-        /// <returns>An empty <see cref="Lease"/> for the same cache and key; disposing it does nothing.</returns>
-        /// <remarks>If insertion throws, disposal of the leased object is still attempted.
-        /// If both operations throw, an <see cref="AggregateException"/> contains both errors.</remarks>
+        /// <returns>An empty lease, so that <c>lease = lease.Return();</c> makes a later disposal harmless.</returns>
+        /// <remarks>
+        /// If insertion throws, disposal of the leased object is still attempted. If both operations throw, an <see cref="AggregateException"/>
+        /// contains both errors.
+        /// </remarks>
         public Lease Return()
         {
             this.Dispose();
@@ -75,7 +89,8 @@ public sealed class KeyedObjectCache<TKey, TObject> : IDisposable
         }
 
         /// <summary>
-        /// Returns the object to the cache (<see cref="Return"/> and <see cref="Dispose"/> are the same).
+        /// Returns the object to the cache. If the cache does not accept the object (its key is already cached, or the cache has been disposed), it
+        /// is disposed when it implements <see cref="IDisposable"/>.
         /// </summary>
         public void Dispose()
         {
@@ -127,9 +142,9 @@ public sealed class KeyedObjectCache<TKey, TObject> : IDisposable
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="KeyedObjectCache{TKey, TObject}"/> class.
+    /// Initializes a new instance of the <see cref="KeyedObjectCache{TKey, TObject}"/> class that is empty.
     /// </summary>
-    /// <param name="cacheSize">The maximum number of objects in the cache. Must be greater than zero.</param>
+    /// <param name="cacheSize">The maximum number of objects in the cache. Adding an object to a full cache evicts the oldest one.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="cacheSize"/> is less than 1.</exception>
     public KeyedObjectCache(int cacheSize)
     {
@@ -139,19 +154,20 @@ public sealed class KeyedObjectCache<TKey, TObject> : IDisposable
     }
 
     /// <summary>
-    /// Creates a <see cref="Lease"/> that returns <paramref name="obj"/> to this cache when disposed.
+    /// Creates a <see cref="Lease"/> that returns the specified object to this cache when disposed. The cache itself is not changed until then.
     /// </summary>
-    /// <param name="key">The key associated with the object.</param>
-    /// <param name="obj">The object to be returned to the cache, or <see langword="null"/>.</param>
-    /// <returns>A <see cref="Lease"/> instance; it is empty when <paramref name="obj"/> is <see langword="null"/>.</returns>
+    /// <param name="key">The key under which the object is cached.</param>
+    /// <param name="obj">The object, usually the result of <see cref="TakeOrDefault(TKey)"/> or a new instance. <see langword="null"/> creates an
+    /// empty lease.</param>
+    /// <returns>A lease to be disposed exactly once.</returns>
     public Lease CreateLease(TKey key, TObject? obj)
         => new(this, key, obj);
 
     /// <summary>
-    /// Removes an object from the cache and transfers ownership to the caller.
+    /// Takes the object with the specified key out of the cache. The caller owns it, and other callers no longer find it.
     /// </summary>
-    /// <param name="key">The key used to retrieve an object from the cache.</param>
-    /// <returns>The cached object, or the default value if the key is absent.</returns>
+    /// <param name="key">The key of the object.</param>
+    /// <returns>The object, or the default value if the key is not cached.</returns>
     public TObject? TakeOrDefault(TKey key)
     {
         using (this.lockObject.EnterScope())
@@ -169,14 +185,16 @@ public sealed class KeyedObjectCache<TKey, TObject> : IDisposable
     }
 
     /// <summary>
-    /// Transfers ownership of an object to the cache, evicting the oldest cached object if full.
+    /// Transfers an object to the cache, evicting the oldest object if the cache is full.
     /// </summary>
-    /// <param name="key">The key of the object to cache.</param>
-    /// <param name="obj">The object to cache.</param>
-    /// <returns><see langword="true"/> if the object was cached.<br/>
-    /// <see langword="false"/> if the key is already cached, the cache is disposed, or disposing the evicted
-    /// object disposed or refilled the cache. The caller retains ownership in that case.</returns>
-    /// <remarks>An evicted object is disposed synchronously while the cache lock is held.</remarks>
+    /// <param name="key">The key under which the object is cached.</param>
+    /// <param name="obj">The object. Do not use it after it was cached.</param>
+    /// <returns><see langword="true"/> if the object was cached; <see langword="false"/> if the key is already cached, the cache has been disposed,
+    /// or disposing the evicted object disposed or refilled the cache. In that case the caller still owns <paramref name="obj"/> and must dispose it
+    /// if necessary.</returns>
+    /// <remarks>
+    /// An evicted object is disposed synchronously while the cache lock is held.
+    /// </remarks>
     public bool TryAdd(TKey key, TObject obj)
     {
         using (this.lockObject.EnterScope())

@@ -7,13 +7,20 @@ using System.Threading;
 namespace Arc;
 
 /// <summary>
-/// Invokes a handler once on process exit or a Windows console close event.
+/// Runs a handler once when the process exits or, on Windows, when the console window is closed.
 /// </summary>
 /// <remarks>
-/// Uses <see cref="AppDomain.ProcessExit" /> and, on Windows, CTRL_CLOSE_EVENT.
-/// Only the first registered handler is used, and it may run on any thread.
-/// Other console control events, such as Ctrl+C, are not handled.
+/// <b>Use when:</b> An application must save state or release external resources before it closes.<br/>
+/// <b>Events:</b> <c>AppDomain.ProcessExit</c> and, on Windows, CTRL_CLOSE_EVENT. Ctrl+C and other console control events are not handled; use
+/// <see cref="System.Console.CancelKeyPress"/> for Ctrl+C.<br/>
+/// <b>Single handler:</b> Only the first registered handler is used, for the lifetime of the process. It cannot be removed, and it may run on any
+/// thread.
 /// </remarks>
+/// <example>
+/// <code>
+/// AppCloseHandler.Register(() =&gt; Console.WriteLine("Closing"));
+/// </code>
+/// </example>
 public static partial class AppCloseHandler
 {
     private const int CtrlCloseEvent = 2; // CTRL_CLOSE_EVENT
@@ -25,12 +32,10 @@ public static partial class AppCloseHandler
     private static int handlerInvoked;
 
     /// <summary>
-    /// Registers a handler for process exit and, on Windows, console close events.
+    /// Registers the handler. Call this once during startup: only the first registered handler is used, and later calls are ignored without an error.
     /// </summary>
-    /// <param name="handler">The action to execute when a close event occurs.</param>
+    /// <param name="handler">The action to run. It runs at most once and should finish quickly, because the process is about to end.</param>
     /// <exception cref="ArgumentNullException"><paramref name="handler"/> is <see langword="null"/>.</exception>
-    /// <remarks>Only the first handler is registered; subsequent calls are ignored.
-    /// The handler is invoked at most once.</remarks>
     public static void Register(Action handler)
     {
         ArgumentNullException.ThrowIfNull(handler);

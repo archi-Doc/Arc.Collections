@@ -8,7 +8,8 @@ using System.Runtime.CompilerServices;
 namespace Arc.Collections;
 
 /// <summary>
-/// Provides helper methods for sizing collection storage.
+/// Calculates power-of-two and prime capacities for implementing hash tables and other collections. The collections in this library do not require
+/// calling it.
 /// </summary>
 public static class CollectionHelper
 {

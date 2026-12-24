@@ -15,17 +15,34 @@ using System.Threading;
 namespace Arc.Collections;
 
 /// <summary>
-/// Provides a thread-safe hash table with <see langword="uint" /> keys.
+/// A thread-safe hash table with <see langword="uint"/> keys and lock-free lookups. Comparable to
+/// <see cref="System.Collections.Concurrent.ConcurrentDictionary{TKey, TValue}"/>, but with a single write lock: it suits tables that are read much
+/// more often than written.
 /// </summary>
 /// <typeparam name="TValue">The type of values in the hashtable.</typeparam>
 /// <remarks>
-/// Writes are serialized by an internal lock. Lookups are lock-free and see each key either before or after a write;
-/// <see cref="Count"/> is updated separately and may briefly lag behind lookups.<br/>
-/// <see cref="TryAdd"/> preserves existing values; <see cref="AddOrUpdate"/> replaces them.<br/>
-/// The key is used as its own hash code, so keys that share their low-order bits
-/// (for example, multiples of a large power of two) fall into the same bucket.<br/>
-/// At most 2^29 (536,870,912) items can be stored; adding another key throws <see cref="InvalidOperationException"/>.
+/// <b>Use when:</b> Several threads share the table and most operations are lookups. For single-threaded use, choose
+/// <see cref="UnorderedMapSlim{TKey, TValue}"/>.<br/>
+/// <b>Existing keys:</b> <see cref="TryAdd"/> keeps the stored value and returns <see langword="false"/>; <see cref="AddOrUpdate"/> replaces it;
+/// <see cref="GetOrAdd"/> returns it.<br/>
+/// <b>Limits:</b> There is no indexer and no enumerator. <see cref="ToArray"/> returns a snapshot of the values.<br/>
+/// <b>Thread safety:</b> All members can be called concurrently. Writes take an internal lock; lookups do not, and see each key either before or
+/// after a concurrent write. <see cref="Count"/> is updated separately and may briefly lag behind lookups. Access to the values themselves is not
+/// synchronized.<br/>
+/// <b>Key distribution:</b> The key is its own hash code, so regular patterns such as multiples of a large power of two share a bucket and slow down
+/// lookups.<br/>
+/// <b>Maximum size:</b> 2^29 (536,870,912) items. Adding another key throws <see cref="InvalidOperationException"/>.
 /// </remarks>
+/// <example>
+/// <code>
+/// var table = new UInt32Hashtable&lt;string&gt;();
+/// Console.WriteLine(table.TryAdd(1u, "one")); // True
+/// Console.WriteLine(table.TryAdd(1u, "ONE")); // False: the value is kept.
+/// var two = table.GetOrAdd(2u, static key =&gt; $"value {key}");
+/// Console.WriteLine(two); // value 2
+/// Console.WriteLine(table.TryGetValue(1u, out var one) ? one : "none"); // one
+/// </code>
+/// </example>
 public class UInt32Hashtable<TValue>
 {
     private const int MaximumCapacity = 1 << 30;
@@ -49,14 +66,14 @@ public class UInt32Hashtable<TValue>
     private int count;
 
     /// <summary>
-    /// Gets the number of items in the hashtable.
+    /// Gets the number of items in the hashtable. During concurrent writes the value may be slightly out of date.
     /// </summary>
     public int Count => Volatile.Read(ref this.count);
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="UInt32Hashtable{TValue}"/> class.
+    /// Initializes a new instance of the <see cref="UInt32Hashtable{TValue}"/> class that is empty.
     /// </summary>
-    /// <param name="capacity">The minimum number of items the hashtable can hold before it grows.</param>
+    /// <param name="capacity">The number of items the hashtable can hold before it grows for the first time.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="capacity"/> is negative or greater than 2^29 (536,870,912).</exception>
     public UInt32Hashtable(int capacity = 4)
     {
@@ -64,10 +81,12 @@ public class UInt32Hashtable<TValue>
     }
 
     /// <summary>
-    /// Gets an array containing all values, in no particular order.
+    /// Copies all values to a new array, in no particular order. Keys are not available from the hashtable.
     /// </summary>
-    /// <returns>A snapshot of the current values, or an empty array when the hashtable is empty.</returns>
-    /// <remarks>The snapshot is taken under the write lock.</remarks>
+    /// <returns>A consistent snapshot of the values, or an empty array if the hashtable is empty.</returns>
+    /// <remarks>
+    /// The snapshot is taken under the write lock.
+    /// </remarks>
     public TValue[] ToArray()
     {
         using (this.lockObject.EnterScope())
@@ -94,12 +113,11 @@ public class UInt32Hashtable<TValue>
     }
 
     /// <summary>
-    /// Attempts to add a key-value pair. An existing value is left unchanged.
+    /// Adds a key-value pair if the key does not already exist. An existing value is left unchanged.
     /// </summary>
-    /// <param name="key">The key to add.</param>
-    /// <param name="value">The value to add.</param>
-    /// <returns><see langword="true"/> if the pair was added;
-    /// otherwise, <see langword="false"/> if the key already exists.</returns>
+    /// <param name="key">The key.</param>
+    /// <param name="value">The value to store.</param>
+    /// <returns><see langword="true"/> if the pair was added; <see langword="false"/> if the key already exists.</returns>
     /// <exception cref="InvalidOperationException">The key is absent and the hashtable already holds the maximum number of items.</exception>
     public bool TryAdd(uint key, TValue value)
         => this.AddInternal(key, value, false);
@@ -107,26 +125,27 @@ public class UInt32Hashtable<TValue>
     /// <summary>
     /// Adds a key-value pair, or replaces the value if the key already exists.
     /// </summary>
-    /// <param name="key">The key to add or update.</param>
+    /// <param name="key">The key.</param>
     /// <param name="value">The value to store.</param>
     /// <exception cref="InvalidOperationException">The key is absent and the hashtable already holds the maximum number of items.</exception>
     public void AddOrUpdate(uint key, TValue value)
         => this.AddInternal(key, value, true);
 
     /// <summary>
-    /// Gets the value associated with the specified key, or adds a value created by <paramref name="valueFactory"/> if the key is absent.
+    /// Gets the value associated with the specified key, or adds a value created by a factory if the key does not exist.
     /// </summary>
-    /// <param name="key">The key to locate or add.</param>
-    /// <param name="valueFactory">The function that creates the value for <paramref name="key"/> when the key is absent.</param>
+    /// <param name="key">The key.</param>
+    /// <param name="valueFactory">The function that creates the value. It receives <paramref name="key"/>.</param>
     /// <returns>The existing value, or the newly added value.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="valueFactory"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="valueFactory"/> modified this hashtable in a way that invalidates the insertion,
     /// or the hashtable already holds the maximum number of items.</exception>
-    /// <remarks><paramref name="valueFactory"/> runs under the write lock, at most once per call and only while the key is absent;
-    /// other writers wait until it returns. It must not modify this hashtable. A modification that would invalidate the insertion
-    /// (to the same bucket, a resize, or <see cref="Clear"/>) throws <see cref="InvalidOperationException"/>.
-    /// If the factory throws or insertion fails, this call does not publish its value. Factory side effects are not rolled back,
-    /// and any created value is not disposed.</remarks>
+    /// <remarks>
+    /// The factory runs under the write lock, at most once per call and only while the key is absent; other writers wait until it returns, so keep it
+    /// short. It must not modify this hashtable. A modification that would invalidate the insertion (to the same bucket, a resize, or
+    /// <see cref="Clear"/>) throws <see cref="InvalidOperationException"/>. If the factory or the insertion throws, nothing is added; side effects of
+    /// the factory are not rolled back, and a created value is not disposed.
+    /// </remarks>
     public TValue GetOrAdd(uint key, Func<uint, TValue> valueFactory)
     {
         ArgumentNullException.ThrowIfNull(valueFactory);
@@ -140,9 +159,9 @@ public class UInt32Hashtable<TValue>
     }
 
     /// <summary>
-    /// Attempts to get the value associated with the specified key.
+    /// Attempts to get the value associated with the specified key, without taking a lock.
     /// </summary>
-    /// <param name="key">The key to locate.</param>
+    /// <param name="key">The key.</param>
     /// <param name="value">When this method returns, the value associated with <paramref name="key"/> if found; otherwise, the default value.</param>
     /// <returns><see langword="true"/> if the key was found; otherwise, <see langword="false"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -167,9 +186,9 @@ public class UInt32Hashtable<TValue>
     }
 
     /// <summary>
-    /// Determines whether the hashtable contains the specified key.
+    /// Determines whether the hashtable contains the specified key, without taking a lock.
     /// </summary>
-    /// <param name="key">The key to locate.</param>
+    /// <param name="key">The key.</param>
     /// <returns><see langword="true"/> if the key is found; otherwise, <see langword="false"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool ContainsKey(uint key)
@@ -178,17 +197,17 @@ public class UInt32Hashtable<TValue>
     /// <summary>
     /// Attempts to remove the item with the specified key.
     /// </summary>
-    /// <param name="key">The key to remove.</param>
-    /// <returns><see langword="true"/> if the key was found and removed; otherwise, <see langword="false"/>.</returns>
+    /// <param name="key">The key.</param>
+    /// <returns><see langword="true"/> if the item was removed; <see langword="false"/> if the key does not exist.</returns>
     public bool TryRemove(uint key)
         => this.TryRemove(key, out _);
 
     /// <summary>
-    /// Attempts to remove the item with the specified key.
+    /// Attempts to remove the item with the specified key, and returns its value.
     /// </summary>
-    /// <param name="key">The key to remove.</param>
+    /// <param name="key">The key.</param>
     /// <param name="value">When this method returns, the removed value if the key was found; otherwise, the default value.</param>
-    /// <returns><see langword="true"/> if the key was found and removed; otherwise, <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> if the item was removed; <see langword="false"/> if the key does not exist.</returns>
     public bool TryRemove(uint key, [MaybeNullWhen(false)] out TValue value)
     {
         using (this.lockObject.EnterScope())
@@ -223,7 +242,7 @@ public class UInt32Hashtable<TValue>
     }
 
     /// <summary>
-    /// Removes all key-value pairs. The capacity is not reduced.
+    /// Removes all items. The capacity is unchanged.
     /// </summary>
     public void Clear()
     {

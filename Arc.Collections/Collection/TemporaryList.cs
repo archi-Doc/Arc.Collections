@@ -6,13 +6,31 @@ using System.Collections.Generic;
 namespace Arc.Collections;
 
 /// <summary>
-/// Provides an append-only list that stores its first four elements inline.
+/// An append-only list for short-lived use on the stack. The first four elements are stored inline, so small lists do not allocate.
 /// </summary>
-/// <typeparam name="T">The type of elements in the list.</typeparam>
+/// <typeparam name="T">The type of elements in the list. <see langword="null"/> is allowed.</typeparam>
 /// <remarks>
-/// Additional elements use a heap-allocated overflow list, which copies of this struct share.
-/// Do not copy it: once the overflow list exists, adding through more than one copy mixes their elements.
+/// <b>Use when:</b> A method collects a few elements and passes them on as an array or enumerates them.<br/>
+/// <b>Operations:</b> <see cref="Add(T)"/>, <see cref="Count"/>, <see cref="ToArray"/>, and <c>foreach</c> only. There is no indexer, removal, or
+/// <c>Clear</c>.<br/>
+/// <b>Storage:</b> Elements after the fourth go to a heap-allocated <see cref="List{T}"/>. The list needs no disposal.<br/>
+/// <b>Do not copy:</b> Copies share the overflow list, so adding through more than one copy mixes their elements. Pass the list by <c>ref</c> to let
+/// another method add to it.<br/>
+/// <b>Ref struct:</b> It cannot be stored in a field of a class, boxed, or kept across <c>await</c>.
 /// </remarks>
+/// <example>
+/// <code>
+/// var list = new TemporaryList&lt;int&gt;();
+/// list.Add(1);
+/// list.Add(2);
+/// foreach (var x in list)
+/// {
+///     Console.WriteLine(x); // 1, 2
+/// }
+///
+/// int[] array = list.ToArray();
+/// </code>
+/// </example>
 public ref struct TemporaryList<T> // : IEnumerable<T>, IEnumerable // ref struct types cannot implement interfaces or be boxed.
 {
     private const int StackObjectCount = 4;
@@ -66,12 +84,9 @@ public ref struct TemporaryList<T> // : IEnumerable<T>, IEnumerable // ref struc
     }
 
     /// <summary>
-    /// Copies the current contents of this temporary list to a new array.
+    /// Copies the elements to a new array.
     /// </summary>
-    /// <returns>
-    /// A new array containing all items in insertion order.<br/>
-    /// Returns an empty array when the list contains no items.
-    /// </returns>
+    /// <returns>A new array with the elements in insertion order, or an empty array if the list is empty.</returns>
     public readonly T[] ToArray()
     {
         var count = this.count;
@@ -114,14 +129,13 @@ public ref struct TemporaryList<T> // : IEnumerable<T>, IEnumerable // ref struc
     }
 
     /// <summary>
-    /// Returns an enumerator that iterates through the collection.
+    /// Returns an enumerator over the elements in insertion order, for use by <c>foreach</c>. Elements added after this call are not enumerated.
     /// </summary>
-    /// <returns>An enumerator for the collection.</returns>
+    /// <returns>An enumerator positioned before the first element.</returns>
     public readonly Enumerator GetEnumerator() => new(this);
 
     /// <summary>
-    /// Enumerates the elements of a <see cref="TemporaryList{T}"/> in insertion order.<br/>
-    /// The enumerator holds a copy of the list; elements added after it is created are not enumerated.
+    /// Enumerates the elements that a <see cref="TemporaryList{T}"/> held when the enumerator was created, in insertion order.
     /// </summary>
     public ref struct Enumerator
     {

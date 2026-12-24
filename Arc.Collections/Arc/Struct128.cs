@@ -8,12 +8,24 @@ using System.Runtime.InteropServices;
 namespace Arc;
 
 /// <summary>
-/// Stores 128 bits of binary data with overlapping numeric field views.
+/// An immutable 128-bit value for identifiers and hashes. The fields are overlapping views of the same bytes, so the value can be read as one
+/// <see cref="System.UInt128"/>, two <see cref="long"/> values, or four <see cref="int"/> values.
 /// </summary>
 /// <remarks>
-/// Byte conversions use native byte order. Comparison is lexicographic over the signed
-/// 64-bit fields in field order, rather than unsigned 128-bit numeric order.
+/// <b>Byte order:</b> <see cref="Struct128(ReadOnlySpan{byte})"/>, <see cref="TryWriteBytes(Span{byte})"/>, and <see cref="AsSpan"/> use native byte
+/// order.<br/>
+/// <b>Sorting:</b> <see cref="CompareTo(Struct128)"/> compares <see cref="Long0"/> and then <see cref="Long1"/> as signed values. This is a
+/// consistent order for sorted collections, but not the numeric order of <see cref="UInt128"/>.<br/>
+/// <b>Not a number:</b> There are no arithmetic operators; use the <see cref="UInt128"/> field for arithmetic.
 /// </remarks>
+/// <example>
+/// <code>
+/// var id = new Struct128(1, 2); // Long0 = 1, Long1 = 2.
+/// Span&lt;byte&gt; bytes = stackalloc byte[Struct128.Length]; // 16
+/// id.TryWriteBytes(bytes);
+/// Console.WriteLine(new Struct128(bytes) == id); // True
+/// </code>
+/// </example>
 [StructLayout(LayoutKind.Explicit)]
 public readonly partial struct Struct128 : IEquatable<Struct128>, IComparable<Struct128>
 {

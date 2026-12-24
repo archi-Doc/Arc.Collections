@@ -3,19 +3,21 @@
 namespace Arc.Collections.HotMethod;
 
 /// <summary>
-/// Marks specialized tree-search implementations.
+/// The non-generic base of <see cref="IHotTreeMethod{TKey, TValue}"/>. It has no members.
 /// </summary>
 public interface IHotTreeMethod
 {
 }
 
 /// <summary>
-/// Defines specialized key searches in the red-black trees of <see cref="OrderedMap{TKey, TValue}"/>
-/// and <see cref="OrderedMultiMap{TKey, TValue}"/>.<br/>
-/// Key comparisons match <see cref="System.Collections.Generic.Comparer{T}.Default"/> exactly.
+/// Key searches in the trees of <see cref="OrderedMap{TKey, TValue}"/> and <see cref="OrderedMultiMap{TKey, TValue}"/>, specialized for one key type.
+/// The maps use them automatically; to find a node, call <c>FindNode</c> of the map instead.
 /// </summary>
 /// <typeparam name="TKey">The key type.</typeparam>
 /// <typeparam name="TValue">The value type.</typeparam>
+/// <remarks>
+/// Keys are compared as by <see cref="System.Collections.Generic.Comparer{T}.Default"/>.
+/// </remarks>
 public interface IHotTreeMethod<TKey, TValue> : IHotTreeMethod
 {
     /// <summary>

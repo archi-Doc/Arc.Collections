@@ -15,17 +15,35 @@ using System.Threading;
 namespace Arc.Collections;
 
 /// <summary>
-/// Provides a thread-safe hash table with ordinal UTF-8 keys and span-based lookup.
+/// A thread-safe hash table with UTF-8 (byte array) keys, lock-free lookups, and lookup by span without allocating a key.
 /// </summary>
 /// <typeparam name="TValue">The type of values in the hashtable.</typeparam>
 /// <remarks>
-/// Writes are serialized by an internal lock. Lookups are lock-free and see each key either before or after a write;
-/// <see cref="Count"/> is updated separately and may briefly lag behind lookups.<br/>
-/// Keys are compared without text validation or normalization.
-/// TryAdd preserves existing values; AddOrUpdate replaces them.
-/// Members that take an array key throw <see cref="ArgumentNullException"/> for a <see langword="null"/> key. Array keys are retained and span keys are copied only on insertion; stored arrays must not be modified, including inside a value factory.<br/>
-/// At most 2^29 + 1 (536,870,913) items can be stored; adding another key throws <see cref="InvalidOperationException"/>.
+/// <b>Use when:</b> Several threads share the table and most operations are lookups, for example to resolve names in UTF-8 input. For single-threaded
+/// use, or to enumerate the entries, choose <see cref="Utf8UnorderedMap{TValue}"/>.<br/>
+/// <b>Keys:</b> Every key-taking member accepts <c>byte[]</c> and <c>ReadOnlySpan&lt;byte&gt;</c> (including <c>"key"u8</c> literals). Compared by
+/// content (ordinal), without validation, normalization, or case folding. A span key is copied only when an entry is added. A <c>byte[]</c> key is
+/// stored by reference: do not modify it afterward, including the arrays returned by <see cref="ToKeyValuePairs"/> and those passed to a value
+/// factory.<br/>
+/// <b>Existing keys:</b> <c>TryAdd</c> keeps the stored value and returns <see langword="false"/>; <c>AddOrUpdate</c> replaces it; <c>GetOrAdd</c>
+/// returns it.<br/>
+/// <b>Limits:</b> There is no indexer and no enumerator. <see cref="ToArray"/> and <see cref="ToKeyValuePairs"/> return snapshots.<br/>
+/// <b>Thread safety:</b> All members can be called concurrently. Writes take an internal lock; lookups do not, and see each key either before or
+/// after a concurrent write. <see cref="Count"/> is updated separately and may briefly lag behind lookups. Access to the values themselves is not
+/// synchronized.<br/>
+/// <b>Maximum size:</b> 2^29 + 1 (536,870,913) items. Adding another key throws <see cref="InvalidOperationException"/>.
 /// </remarks>
+/// <example>
+/// <code>
+/// var table = new Utf8Hashtable&lt;int&gt;();
+/// table.AddOrUpdate("alice"u8, 1);
+/// Console.WriteLine(table.TryAdd("alice"u8, 2)); // False: the value is kept.
+/// var bob = table.GetOrAdd("bob"u8, static key =&gt; key.Length);
+/// Console.WriteLine(bob); // 3
+/// ReadOnlySpan&lt;byte&gt; input = "id=alice"u8;
+/// Console.WriteLine(table.TryGetValue(input.Slice(3), out var id) ? id : -1); // 1 (no key is allocated)
+/// </code>
+/// </example>
 public class Utf8Hashtable<TValue>
 {
     private const int MaximumCapacity = 1 << 30;
@@ -51,14 +69,14 @@ public class Utf8Hashtable<TValue>
     private int count;
 
     /// <summary>
-    /// Gets the number of items in the hashtable.
+    /// Gets the number of items in the hashtable. During concurrent writes the value may be slightly out of date.
     /// </summary>
     public int Count => Volatile.Read(ref this.count);
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="Utf8Hashtable{TValue}"/> class.
+    /// Initializes a new instance of the <see cref="Utf8Hashtable{TValue}"/> class that is empty.
     /// </summary>
-    /// <param name="capacity">The minimum number of items the hashtable can hold before it grows.</param>
+    /// <param name="capacity">The number of items the hashtable can hold before it grows for the first time.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="capacity"/> is negative or greater than 2^29 (536,870,912).</exception>
     public Utf8Hashtable(int capacity = 4)
     {
@@ -66,10 +84,12 @@ public class Utf8Hashtable<TValue>
     }
 
     /// <summary>
-    /// Gets an array containing all values, in no particular order.
+    /// Copies all values to a new array, in no particular order.
     /// </summary>
-    /// <returns>A snapshot of the current values, or an empty array when the hashtable is empty.</returns>
-    /// <remarks>The snapshot is taken under the write lock.</remarks>
+    /// <returns>A consistent snapshot of the values, or an empty array if the hashtable is empty.</returns>
+    /// <remarks>
+    /// The snapshot is taken under the write lock.
+    /// </remarks>
     public TValue[] ToArray()
     {
         using (this.lockObject.EnterScope())
@@ -96,10 +116,12 @@ public class Utf8Hashtable<TValue>
     }
 
     /// <summary>
-    /// Gets an array containing all key-value pairs, in no particular order.
+    /// Copies all key-value pairs to a new array, in no particular order.
     /// </summary>
-    /// <returns>A snapshot of the current key-value pairs, or an empty array when the hashtable is empty.</returns>
-    /// <remarks>The snapshot is taken under the write lock. The key arrays are shared with the hashtable and must not be modified.</remarks>
+    /// <returns>A consistent snapshot of the pairs, or an empty array if the hashtable is empty.</returns>
+    /// <remarks>
+    /// The snapshot is taken under the write lock. The key arrays are those of the hashtable, not copies; do not modify them.
+    /// </remarks>
     public KeyValuePair<byte[], TValue>[] ToKeyValuePairs()
     {
         using (this.lockObject.EnterScope())
@@ -126,12 +148,12 @@ public class Utf8Hashtable<TValue>
     }
 
     /// <summary>
-    /// Attempts to add a key-value pair. An existing value is left unchanged.
+    /// Adds a key-value pair if the key does not already exist. An existing value is left unchanged.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <param name="value">The value.</param>
-    /// <returns><see langword="true"/> if the pair was added;
-    /// otherwise, <see langword="false"/> if the key already exists.</returns>
+    /// <param name="key">The key. A new entry stores this array itself, so do not modify it afterward.</param>
+    /// <param name="value">The value to store.</param>
+    /// <returns><see langword="true"/> if the pair was added; <see langword="false"/> if the key already exists.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">The key is absent and the hashtable already holds the maximum number of items.</exception>
     public bool TryAdd(byte[] key, TValue value)
     {
@@ -140,12 +162,11 @@ public class Utf8Hashtable<TValue>
     }
 
     /// <summary>
-    /// Attempts to add a key-value pair. An existing value is left unchanged.
+    /// Adds a key-value pair if the key does not already exist. An existing value is left unchanged.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <param name="value">The value.</param>
-    /// <returns><see langword="true"/> if the pair was added;
-    /// otherwise, <see langword="false"/> if the key already exists.</returns>
+    /// <param name="key">The key. It is copied to a new array only when an entry is added.</param>
+    /// <param name="value">The value to store.</param>
+    /// <returns><see langword="true"/> if the pair was added; <see langword="false"/> if the key already exists.</returns>
     /// <exception cref="InvalidOperationException">The key is absent and the hashtable already holds the maximum number of items.</exception>
     public bool TryAdd(ReadOnlySpan<byte> key, TValue value)
         => this.AddInternal(key, null, value, false);
@@ -153,8 +174,9 @@ public class Utf8Hashtable<TValue>
     /// <summary>
     /// Adds a key-value pair, or replaces the value if the key already exists.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <param name="value">The value.</param>
+    /// <param name="key">The key. A new entry stores this array itself, so do not modify it afterward.</param>
+    /// <param name="value">The value to store.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">The key is absent and the hashtable already holds the maximum number of items.</exception>
     public void AddOrUpdate(byte[] key, TValue value)
     {
@@ -165,27 +187,27 @@ public class Utf8Hashtable<TValue>
     /// <summary>
     /// Adds a key-value pair, or replaces the value if the key already exists.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <param name="value">The value.</param>
+    /// <param name="key">The key. It is copied to a new array only when an entry is added.</param>
+    /// <param name="value">The value to store.</param>
     /// <exception cref="InvalidOperationException">The key is absent and the hashtable already holds the maximum number of items.</exception>
     public void AddOrUpdate(ReadOnlySpan<byte> key, TValue value)
         => this.AddInternal(key, null, value, true);
 
     /// <summary>
-    /// Gets the value associated with the specified key, or adds a value created by <paramref name="valueFactory"/> if the key is absent.
+    /// Gets the value associated with the specified key, or adds a value created by a factory if the key does not exist.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <param name="valueFactory">The factory invoked to create the value when the key is absent.
-    /// It receives <paramref name="key"/>, which is stored.</param>
+    /// <param name="key">The key. A new entry stores this array itself, so do not modify it afterward.</param>
+    /// <param name="valueFactory">The function that creates the value. It receives <paramref name="key"/>.</param>
     /// <returns>The existing value, or the newly added value.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> or <paramref name="valueFactory"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="valueFactory"/> modified this hashtable in a way that invalidates the insertion,
     /// or the hashtable already holds the maximum number of items.</exception>
-    /// <remarks><paramref name="valueFactory"/> runs under the write lock, at most once per call and only while the key is absent;
-    /// other writers wait until it returns. It must not modify this hashtable. A modification that would invalidate the insertion
-    /// (to the same bucket, a resize, or <see cref="Clear"/>) throws <see cref="InvalidOperationException"/>.
-    /// If the factory throws or insertion fails, this call does not publish its value. Factory side effects are not rolled back,
-    /// and any created value is not disposed.</remarks>
+    /// <remarks>
+    /// The factory runs under the write lock, at most once per call and only while the key is absent; other writers wait until it returns, so keep it
+    /// short. It must not modify this hashtable. A modification that would invalidate the insertion (to the same bucket, a resize, or
+    /// <see cref="Clear"/>) throws <see cref="InvalidOperationException"/>. If the factory or the insertion throws, nothing is added; side effects of
+    /// the factory are not rolled back, and a created value is not disposed.
+    /// </remarks>
     public TValue GetOrAdd(byte[] key, Func<byte[], TValue> valueFactory)
     {
         ArgumentNullException.ThrowIfNull(key);
@@ -200,20 +222,21 @@ public class Utf8Hashtable<TValue>
     }
 
     /// <summary>
-    /// Gets the value associated with the specified key, or adds a value created by <paramref name="valueFactory"/> if the key is absent.
+    /// Gets the value associated with the specified key, or adds a value created by a factory if the key does not exist.
     /// </summary>
-    /// <param name="key">The key.</param>
-    /// <param name="valueFactory">The factory invoked to create the value when the key is absent.
-    /// It receives the copy of <paramref name="key"/> that is stored.</param>
+    /// <param name="key">The key. It is copied to a new array only when an entry is added.</param>
+    /// <param name="valueFactory">The function that creates the value. It receives the copy of <paramref name="key"/> that the hashtable stores; do
+    /// not modify it.</param>
     /// <returns>The existing value, or the newly added value.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="valueFactory"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="valueFactory"/> modified this hashtable in a way that invalidates the insertion,
     /// or the hashtable already holds the maximum number of items.</exception>
-    /// <remarks><paramref name="valueFactory"/> runs under the write lock, at most once per call and only while the key is absent;
-    /// other writers wait until it returns. It must not modify this hashtable. A modification that would invalidate the insertion
-    /// (to the same bucket, a resize, or <see cref="Clear"/>) throws <see cref="InvalidOperationException"/>.
-    /// If the factory throws or insertion fails, this call does not publish its value. Factory side effects are not rolled back,
-    /// and any created value is not disposed.</remarks>
+    /// <remarks>
+    /// The factory runs under the write lock, at most once per call and only while the key is absent; other writers wait until it returns, so keep it
+    /// short. It must not modify this hashtable. A modification that would invalidate the insertion (to the same bucket, a resize, or
+    /// <see cref="Clear"/>) throws <see cref="InvalidOperationException"/>. If the factory or the insertion throws, nothing is added; side effects of
+    /// the factory are not rolled back, and a created value is not disposed.
+    /// </remarks>
     public TValue GetOrAdd(ReadOnlySpan<byte> key, Func<byte[], TValue> valueFactory)
     {
         ArgumentNullException.ThrowIfNull(valueFactory);
@@ -227,11 +250,12 @@ public class Utf8Hashtable<TValue>
     }
 
     /// <summary>
-    /// Attempts to get the value associated with the specified key.
+    /// Attempts to get the value associated with the specified key, without taking a lock.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <param name="value">When this method returns, the associated value if found; otherwise, the default value.</param>
+    /// <param name="value">When this method returns, the value associated with <paramref name="key"/> if found; otherwise, the default value.</param>
     /// <returns><see langword="true"/> if the key was found; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetValue(byte[] key, [MaybeNullWhen(false)] out TValue value)
     {
@@ -240,26 +264,27 @@ public class Utf8Hashtable<TValue>
     }
 
     /// <summary>
-    /// Attempts to get the value associated with the specified key.
+    /// Attempts to get the value associated with the specified key, without taking a lock or allocating a key.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <param name="value">When this method returns, the associated value if found; otherwise, the default value.</param>
+    /// <param name="value">When this method returns, the value associated with <paramref name="key"/> if found; otherwise, the default value.</param>
     /// <returns><see langword="true"/> if the key was found; otherwise, <see langword="false"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetValue(ReadOnlySpan<byte> key, [MaybeNullWhen(false)] out TValue value)
         => this.TryGetValue(key, out value, out _);
 
     /// <summary>
-    /// Determines whether the hashtable contains the specified key.
+    /// Determines whether the hashtable contains the specified key, without taking a lock.
     /// </summary>
     /// <param name="key">The key.</param>
     /// <returns><see langword="true"/> if the key is found; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool ContainsKey(byte[] key)
         => this.TryGetValue(key, out _);
 
     /// <summary>
-    /// Determines whether the hashtable contains the specified key.
+    /// Determines whether the hashtable contains the specified key, without taking a lock or allocating a key.
     /// </summary>
     /// <param name="key">The key.</param>
     /// <returns><see langword="true"/> if the key is found; otherwise, <see langword="false"/>.</returns>
@@ -271,7 +296,8 @@ public class Utf8Hashtable<TValue>
     /// Attempts to remove the item with the specified key.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <returns><see langword="true"/> if the key was found and removed; otherwise, <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> if the item was removed; <see langword="false"/> if the key does not exist.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     public bool TryRemove(byte[] key)
     {
         ArgumentNullException.ThrowIfNull(key);
@@ -279,11 +305,12 @@ public class Utf8Hashtable<TValue>
     }
 
     /// <summary>
-    /// Attempts to remove the item with the specified key.
+    /// Attempts to remove the item with the specified key, and returns its value.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <param name="value">When this method returns, the removed value if found; otherwise, the default value.</param>
-    /// <returns><see langword="true"/> if the key was found and removed; otherwise, <see langword="false"/>.</returns>
+    /// <param name="value">When this method returns, the removed value if the key was found; otherwise, the default value.</param>
+    /// <returns><see langword="true"/> if the item was removed; <see langword="false"/> if the key does not exist.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     public bool TryRemove(byte[] key, [MaybeNullWhen(false)] out TValue value)
     {
         ArgumentNullException.ThrowIfNull(key);
@@ -294,16 +321,16 @@ public class Utf8Hashtable<TValue>
     /// Attempts to remove the item with the specified key.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <returns><see langword="true"/> if the key was found and removed; otherwise, <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> if the item was removed; <see langword="false"/> if the key does not exist.</returns>
     public bool TryRemove(ReadOnlySpan<byte> key)
         => this.TryRemove(key, out _);
 
     /// <summary>
-    /// Attempts to remove the item with the specified key.
+    /// Attempts to remove the item with the specified key, and returns its value.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <param name="value">When this method returns, the removed value if found; otherwise, the default value.</param>
-    /// <returns><see langword="true"/> if the key was found and removed; otherwise, <see langword="false"/>.</returns>
+    /// <param name="value">When this method returns, the removed value if the key was found; otherwise, the default value.</param>
+    /// <returns><see langword="true"/> if the item was removed; <see langword="false"/> if the key does not exist.</returns>
     public bool TryRemove(ReadOnlySpan<byte> key, [MaybeNullWhen(false)] out TValue value)
     {
         var hash = GetHashCode(key);
@@ -341,7 +368,7 @@ public class Utf8Hashtable<TValue>
     }
 
     /// <summary>
-    /// Removes all key-value pairs. The capacity is not reduced.
+    /// Removes all items. The capacity is unchanged.
     /// </summary>
     public void Clear()
     {

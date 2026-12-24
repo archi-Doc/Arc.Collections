@@ -15,13 +15,30 @@ namespace Arc.Collections;
 #pragma warning disable SA1615 // Element return value should be documented
 
 /// <summary>
-/// Provides an insertion-ordered, resizable array with indexed and span access.
+/// A resizable array in insertion order with index and span access. Comparable to <see cref="List{T}"/>.
 /// </summary>
 /// <typeparam name="T">The type of elements in the list.</typeparam>
 /// <remarks>
-/// Elements are not sorted. Insertion and removal shift subsequent elements.
-/// Searches use <see cref="EqualityComparer{T}.Default"/>.
+/// <b>Use when:</b> You need a <c>List&lt;T&gt;</c>-like container that exposes its storage through <see cref="AsSpan"/> without
+/// <c>CollectionsMarshal</c>, or that can be subclassed (the backing fields are protected). Use <see cref="OrderedList{T}"/> to keep the elements
+/// sorted.<br/>
+/// <b>Duplicates and nulls:</b> Both are allowed. Searches (<see cref="Contains(T)"/>, <see cref="IndexOf(T)"/>, <see cref="Remove(T)"/>) are linear
+/// and use <see cref="EqualityComparer{T}.Default"/>.<br/>
+/// <b>Complexity:</b> Appending is O(1) amortized; inserting or removing elsewhere shifts the following elements, O(n).<br/>
+/// <b>Enumeration:</b> Adding, removing, or replacing elements through the list makes its enumerators throw <see cref="InvalidOperationException"/>.
+/// Writes through <see cref="AsSpan"/> are not detected.<br/>
+/// <b>Not provided:</b> <c>Sort</c>, <c>Find</c>, and other algorithm methods of <see cref="List{T}"/>. Use <see cref="MemoryExtensions"/> on
+/// <see cref="AsSpan"/> instead.<br/>
+/// <b>Thread safety:</b> Concurrent reads are safe while no thread writes; otherwise, synchronize all access.
 /// </remarks>
+/// <example>
+/// <code>
+/// var list = new UnorderedList&lt;int&gt;();
+/// list.AddRange([3, 1, 2]);
+/// list.AsSpan().Sort(); // Sorts the backing array in place.
+/// Console.WriteLine(string.Join(", ", list)); // 1, 2, 3
+/// </code>
+/// </example>
 public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
 {
     private const int DefaultCapacity = 4;
@@ -42,7 +59,7 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
     protected int version;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="UnorderedList{T}"/> class.
+    /// Initializes a new instance of the <see cref="UnorderedList{T}"/> class that is empty. No array is allocated until an element is added.
     /// </summary>
     public UnorderedList()
     {
@@ -50,12 +67,11 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="UnorderedList{T}"/> class.
+    /// Initializes a new instance of the <see cref="UnorderedList{T}"/> class that is empty and has the specified capacity.
     /// </summary>
-    /// <param name="capacity">The number of elements that the new list can initially store.</param>
-    /// <exception cref="ArgumentOutOfRangeException">
-    /// <paramref name="capacity"/> is negative or greater than <see cref="Array.MaxLength"/>.
-    /// </exception>
+    /// <param name="capacity">The number of elements the list can hold before it grows.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="capacity"/> is negative or greater than
+    /// <see cref="Array.MaxLength"/>.</exception>
     public UnorderedList(int capacity)
     {
         if (capacity < 0 || capacity > Array.MaxLength)
@@ -67,9 +83,9 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="UnorderedList{T}"/> class.
+    /// Initializes a new instance of the <see cref="UnorderedList{T}"/> class with the elements of a sequence, in the same order.
     /// </summary>
-    /// <param name="collection">The collection whose elements are copied to the new list.</param>
+    /// <param name="collection">The elements to copy.</param>
     /// <exception cref="ArgumentNullException"><paramref name="collection"/> is <see langword="null"/>.</exception>
     public UnorderedList(IEnumerable<T> collection)
     {
@@ -98,7 +114,7 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
     #region ICollection
 
     /// <summary>
-    /// Gets the number of elements in the collection.
+    /// Gets the number of elements in the list.
     /// </summary>
     public int Count => this.size;
 
@@ -108,10 +124,9 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
     public bool IsReadOnly => false;
 
     /// <summary>
-    /// Adds an object to the end of the list.
-    /// <br/>O(1) amortized operation.
+    /// Adds an element to the end of the list. O(1) amortized.
     /// </summary>
-    /// <param name="value">The value to add.</param>
+    /// <param name="value">The element to add.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Add(T value)
     {
@@ -189,7 +204,7 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
     /// <summary>
     /// Adds the elements of the specified span to the end of the list.
     /// </summary>
-    /// <param name="source">The span whose elements are added.</param>
+    /// <param name="source">The elements to add. It may be a span over this list.</param>
     public void AddRange(ReadOnlySpan<T> source)
     {
         if (!source.IsEmpty)
@@ -207,7 +222,7 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Removes all elements from the list.
+    /// Removes all elements from the list. The capacity is unchanged.
     /// </summary>
     public void Clear()
     {
@@ -226,8 +241,7 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Determines whether an element is in the list.
-    /// <br/>O(n) operation.
+    /// Determines whether the list contains the specified value, using <see cref="EqualityComparer{T}.Default"/>. O(n).
     /// </summary>
     /// <param name="value">The value to locate.</param>
     /// <returns><see langword="true"/> if the value is found; otherwise, <see langword="false"/>.</returns>
@@ -270,11 +284,10 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Removes the first occurrence of the specified value.
-    /// <br/>O(n) operation.
+    /// Removes the first occurrence of the specified value, using <see cref="EqualityComparer{T}.Default"/>. O(n).
     /// </summary>
     /// <param name="value">The value to remove.</param>
-    /// <returns><see langword="true"/> if the value was removed; otherwise, <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> if an element was removed; otherwise, <see langword="false"/>.</returns>
     public bool Remove(T value)
     {
         var index = this.IndexOf(value);
@@ -324,23 +337,19 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Returns the zero-based index of the first occurrence of the specified value.
-    /// <br/>O(n) operation.
+    /// Finds the first occurrence of the specified value, using <see cref="EqualityComparer{T}.Default"/>. O(n).
     /// </summary>
     /// <param name="value">The value to locate.</param>
-    /// <returns>The zero-based index if found; otherwise, -1.</returns>
+    /// <returns>The zero-based index of the first occurrence, or -1 if not found.</returns>
     public int IndexOf(T value)
         => Array.IndexOf(this.items, value, 0, this.size);
 
     /// <summary>
-    /// Inserts an element at the specified index.
-    /// <br/>O(n) operation.
+    /// Inserts an element at the specified index, shifting the following elements. O(n).
     /// </summary>
-    /// <param name="index">The zero-based insertion index.</param>
-    /// <param name="item">The value to insert.</param>
-    /// <exception cref="ArgumentOutOfRangeException">
-    /// <paramref name="index"/> is negative or greater than <see cref="Count"/>.
-    /// </exception>
+    /// <param name="index">The zero-based index of the new element. <see cref="Count"/> appends it.</param>
+    /// <param name="item">The element to insert.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is negative or greater than <see cref="Count"/>.</exception>
     public void Insert(int index, T item)
     {
         var size = this.size;
@@ -364,11 +373,10 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Removes the element at the specified index.
-    /// <br/>O(n) operation.
+    /// Removes the element at the specified index, shifting the following elements. O(n).
     /// </summary>
     /// <param name="index">The zero-based index of the element to remove.</param>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is out of range.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is negative or not less than <see cref="Count"/>.</exception>
     public void RemoveAt(int index)
     {
         var size = this.size;
@@ -436,11 +444,12 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Ensures that the capacity is at least the specified value.
-    /// When the list grows, the capacity may exceed <paramref name="capacity"/> (it is at least doubled when possible).
+    /// Reserves space for at least the specified number of elements, for example before a batch of additions.
     /// </summary>
-    /// <param name="capacity">The minimum capacity to ensure.</param>
-    /// <returns>The capacity after the call.</returns>
+    /// <param name="capacity">The minimum capacity, counting the elements already in the list. A smaller value than <see cref="Capacity"/> has no
+    /// effect.</param>
+    /// <returns>The capacity after the call. When the list grows, it at least doubles if possible, so the result can exceed
+    /// <paramref name="capacity"/>.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="capacity"/> is negative.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="capacity"/> is greater than <see cref="Array.MaxLength"/>.</exception>
     public int EnsureCapacity(int capacity)
@@ -459,7 +468,7 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Sets the capacity to the actual number of elements, if that is less than 90% of the current capacity.
+    /// Releases unused capacity by reallocating the array to <see cref="Count"/> elements. Does nothing if the list is at least 90% full.
     /// </summary>
     public void TrimExcess()
     {
@@ -471,29 +480,32 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
     }
 
     /// <summary>
-    /// Gets a span over the elements currently in the list.
-    /// The span accesses the backing array directly, without per-element version checks.
-    /// <br/>The span is invalidated by any operation that adds, inserts, removes, or changes capacity;
-    /// do not use it after such an operation, and do not add or remove elements while holding it.
+    /// Gets a writable span over the elements, directly over the backing array.
     /// </summary>
-    /// <returns>A span over the elements.</returns>
+    /// <returns>A span of <see cref="Count"/> elements.</returns>
+    /// <remarks>
+    /// Do not use the span after adding or removing elements or changing the capacity: it may refer to a discarded array. Writes through the span are
+    /// not detected by enumerators.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Span<T> AsSpan() => new(this.items, 0, this.size);
 
     /// <summary>
-    /// Gets a read-only span over the elements currently in the list.
-    /// See <see cref="AsSpan"/> for the invalidation rules.
+    /// Gets a read-only span over the elements, directly over the backing array.
     /// </summary>
-    /// <returns>A read-only span over the elements.</returns>
+    /// <returns>A read-only span of <see cref="Count"/> elements.</returns>
+    /// <remarks>
+    /// Do not use the span after adding or removing elements or changing the capacity: it may refer to a discarded array.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ReadOnlySpan<T> AsReadOnlySpan() => new(this.items, 0, this.size);
 
     #region Enumerator
 
     /// <summary>
-    /// Returns an enumerator that iterates through the collection.
+    /// Returns a struct enumerator over the elements in index order, for use by <c>foreach</c>.
     /// </summary>
-    /// <returns>An enumerator for the collection.</returns>
+    /// <returns>An enumerator positioned before the first element.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Enumerator GetEnumerator() => new(this);
 
@@ -554,7 +566,8 @@ public class UnorderedList<T> : IList<T>, IReadOnlyList<T>
         /// <summary>
         /// Advances the enumerator to the next element.
         /// </summary>
-        /// <returns><see langword="true"/> if the enumerator was advanced; otherwise, <see langword="false"/>.</returns>
+        /// <returns><see langword="true"/> if the enumerator was advanced; <see langword="false"/> if it passed the end.</returns>
+        /// <exception cref="InvalidOperationException">The list was modified after the enumerator was created.</exception>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool MoveNext()
         {

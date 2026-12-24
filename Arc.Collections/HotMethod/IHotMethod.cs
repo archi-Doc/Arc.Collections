@@ -5,39 +5,38 @@ using System;
 namespace Arc.Collections.HotMethod;
 
 /// <summary>
-/// Marks specialized span bound-search implementations.
+/// The non-generic base of <see cref="IHotMethod{T}"/>. It has no members.
 /// </summary>
 public interface IHotMethod
 {
 }
 
 /// <summary>
-/// Defines specialized bound searches over spans sorted in ascending order.<br/>
-/// Comparisons match <see cref="System.Collections.Generic.Comparer{T}.Default"/> exactly (for example, NaN sorts
-/// before every other floating-point value); results are unspecified if the span is not sorted that way.
+/// Binary searches over sorted spans, specialized for one element type. Get an instance from
+/// <see cref="HotMethodResolver.Get{T}(System.Collections.Generic.IComparer{T})"/>.
 /// </summary>
 /// <typeparam name="T">The element type.</typeparam>
+/// <remarks>
+/// The span must be sorted in the ascending order of <see cref="System.Collections.Generic.Comparer{T}.Default"/>, in which NaN precedes all other
+/// numbers. Otherwise, the result is unspecified.
+/// </remarks>
 public interface IHotMethod<T> : IHotMethod
 {
     /// <summary>
-    /// Returns the index of the first element that is greater than or equal to the specified value.
+    /// Finds the first element that is greater than or equal to a value.
     /// </summary>
     /// <param name="span">The sorted span to search.</param>
     /// <param name="value">The value to search for.</param>
-    /// <returns>
-    /// The index of the first element that is greater than or equal to <paramref name="value"/>,
-    /// or <paramref name="span"/>.Length if no such element exists.
-    /// </returns>
+    /// <returns>The index of the element, or the length of <paramref name="span"/> if every element is less than <paramref name="value"/>. This is
+    /// also the index at which <paramref name="value"/> can be inserted before equal elements.</returns>
     int LowerBound(ReadOnlySpan<T> span, T value);
 
     /// <summary>
-    /// Returns the index of the first element that is greater than the specified value.
+    /// Finds the first element that is greater than a value.
     /// </summary>
     /// <param name="span">The sorted span to search.</param>
     /// <param name="value">The value to search for.</param>
-    /// <returns>
-    /// The index of the first element that is greater than <paramref name="value"/>,
-    /// or <paramref name="span"/>.Length if no such element exists.
-    /// </returns>
+    /// <returns>The index of the element, or the length of <paramref name="span"/> if no element is greater than <paramref name="value"/>. This is
+    /// also the index at which <paramref name="value"/> can be inserted after equal elements.</returns>
     int UpperBoundExclusive(ReadOnlySpan<T> span, T value);
 }

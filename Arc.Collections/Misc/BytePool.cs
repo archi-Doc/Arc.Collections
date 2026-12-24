@@ -12,17 +12,38 @@ using System.Threading;
 namespace Arc.Collections;
 
 /// <summary>
-/// Pools byte arrays in power-of-two buckets with reference-counted ownership.
+/// A thread-safe pool of byte arrays whose rentals are tracked by reference-counted handles, so that a buffer can be shared between several owners.
 /// </summary>
 /// <remarks>
-/// Renting and returning arrays are thread-safe; configure bucket limits before sharing the pool.
-/// Arrays are not cleared. Each owned reference must be returned once, and all views become
-/// invalid after the final return. Reference counting does not synchronize access to the bytes.
+/// <b>Use when:</b> A buffer is passed between components, threads, or asynchronous operations that finish at different times. For a buffer used
+/// within one method, <see cref="SpanOwner{T}"/> or <see cref="System.Buffers.ArrayPool{T}"/> is simpler.<br/>
+/// <b>Rent and return:</b> <see cref="Rent(int)"/> returns a <see cref="RentedArray"/> that owns one reference. Return or dispose each owned
+/// reference exactly once. After the last one is returned, the handle and all of its views are invalid, because the array can go to another
+/// renter.<br/>
+/// <b>Views:</b> <see cref="RentedMemory"/> and <see cref="RentedReadOnlyMemory"/> are struct views of a range. Creating, copying, or slicing a view
+/// does not add an owner; only <c>IncrementAndShare</c> and <c>TryIncrement</c> do.<br/>
+/// <b>Array length and contents:</b> A pooled array has the power-of-two length of its bucket, which can exceed the requested length, so keep the
+/// length yourself, for example with <see cref="RentedArray.AsMemory(int, int)"/>. Arrays are not cleared.<br/>
+/// <b>Thread safety:</b> Renting, returning, and reference counting are thread-safe. <see cref="SetPoolLimit(int, int)"/> is not. Access to the bytes
+/// is not synchronized.
 /// </remarks>
+/// <example>
+/// <code>
+/// var rented = BytePool.Default.Rent(100); // One owned reference.
+/// Console.WriteLine(rented.Array.Length); // 128: the length of the bucket.
+/// var view = rented.AsMemory(0, 100); // A view, not an owner.
+/// view.Span.Clear(); // Rented arrays are not cleared.
+///
+/// var shared = view.IncrementAndShare(); // A second owned reference, for example for another thread.
+/// Console.WriteLine(rented.ReferenceCount); // 2
+/// rented.Return();
+/// shared.Return(); // The last return: every handle and view is now invalid.
+/// </code>
+/// </example>
 public class BytePool
 {
     /// <summary>
-    /// The reference count value that marks an array owned by a single owner.
+    /// The internal counter value that stands for a single owner. Use <see cref="RentedArray.ReferenceCount"/> to read the number of owners.
     /// </summary>
     public const int SingleCount = int.MaxValue;
     private const int DefaultMaxArrayLength = 1024 * 1024 * 16; // 16 MB
@@ -33,10 +54,12 @@ public class BytePool
     private const int UninitializedArrayLength = 1024 * 16; // From this length on, skipping the clearing outweighs the slower allocation path of the GC API.
 
     /// <summary>
-    /// The shared default pool: buckets up to 16 MiB, where smaller buckets retain more arrays
-    /// (2 each for 16 MiB and 8 MiB, doubling up to 256 for 64 KiB and smaller),
-    /// except that the 32 KiB bucket retains up to 1024 arrays.
+    /// The shared pool for general use. It pools arrays of up to 16 MiB and retains about 200 MiB at most.
     /// </summary>
+    /// <remarks>
+    /// Each bucket retains 2 arrays of 16 MiB or 8 MiB, twice as many for each smaller size, up to 256 arrays of 64 KiB or less, except that the 32
+    /// KiB bucket retains up to 1024 arrays. Longer arrays can be rented, but are not pooled.
+    /// </remarks>
     public static readonly BytePool Default;
 
     static BytePool()
@@ -46,21 +69,20 @@ public class BytePool
     }
 
     /// <summary>
-    /// Tracks ownership of a pooled or externally supplied byte array.
+    /// A reference-counted handle to a byte array, returned by <see cref="Rent(int)"/> with one owned reference.
     /// </summary>
     /// <remarks>
-    /// Views and reference copies do not acquire ownership. Use <see cref="IncrementAndShare" />
-    /// for each additional owner, and return each owned reference once.
-    /// Do not access this object or its views after the final return; pooled instances may be reused.
+    /// <b>Ownership:</b> Return or dispose each owned reference exactly once. To give the array another owner, call <see cref="IncrementAndShare"/>
+    /// and return that reference separately; assigning the handle to another variable or creating a view does not add an owner.<br/>
+    /// <b>After the last return:</b> Do not use this object or its views. The pool can reuse both the array and this object for another renter.
     /// </remarks>
     public class RentedArray : IDisposable
     {
         /// <summary>
-        /// Creates a single-owner <see cref="RentedArray"/> that tracks the specified byte array.<br/>
-        /// The byte array is not added to a pool after the final return.
+        /// Creates a handle for an array that does not belong to a pool, for APIs that expect a <see cref="RentedArray"/>.
         /// </summary>
-        /// <param name="array">The byte array.</param>
-        /// <returns>A new <see cref="RentedArray"/> instance with one owned reference.</returns>
+        /// <param name="array">The byte array to track. It is not copied.</param>
+        /// <returns>A handle with one owned reference. It follows the same rules as a rented one, but the last return releases nothing.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="array"/> is <see langword="null"/>.</exception>
         public static RentedArray CreateFrom(byte[] array)
         {
@@ -96,12 +118,13 @@ public class BytePool
         private int count;
 
         /// <summary>
-        /// Gets the rented byte array.
+        /// Gets the underlying array. For a pooled array, its length is that of the bucket and can exceed the length passed to
+        /// <see cref="Rent(int)"/>.
         /// </summary>
         public byte[] Array => this.byteArray;
 
         /// <summary>
-        /// Gets a value indicating whether the reference count is positive, including for an unpooled array.
+        /// Gets a value indicating whether at least one owned reference has not been returned yet.
         /// </summary>
         public bool IsRented => Volatile.Read(ref this.count) > 0;
 
@@ -111,7 +134,7 @@ public class BytePool
         public bool IsReturned => Volatile.Read(ref this.count) <= 0;
 
         /// <summary>
-        /// Gets the number of owned references: 1 for a single owner, and 0 after the final return.
+        /// Gets the number of owned references that have not been returned yet. The value is 0 after the last return.
         /// </summary>
         public int ReferenceCount
         {
@@ -132,11 +155,10 @@ public class BytePool
         #endregion
 
         /// <summary>
-        /// Acquires another owned reference and returns the current <see cref="RentedArray"/> instance.
+        /// Adds an owner. Call this before passing the array to another component that will return it independently.
         /// </summary>
-        /// <returns>The current <see cref="RentedArray"/> instance; return its owned reference separately.</returns>
-        /// <exception cref="InvalidOperationException">Every owned reference has been returned,
-        /// or the reference count is at the maximum.</exception>
+        /// <returns>This instance. Return the added reference separately, exactly once.</returns>
+        /// <exception cref="InvalidOperationException">Every owned reference has been returned, or the reference count is at the maximum.</exception>
         public RentedArray IncrementAndShare()
         {
             if (!this.TryIncrement())
@@ -148,9 +170,11 @@ public class BytePool
         }
 
         /// <summary>
-        /// Attempts to acquire another owned reference.
+        /// Attempts to add an owner. Unlike <see cref="IncrementAndShare"/>, this returns <see langword="false"/> instead of throwing when the array
+        /// has already been returned.
         /// </summary>
-        /// <returns><see langword="true"/> if acquired; <see langword="false"/> if every owned reference has been returned.</returns>
+        /// <returns><see langword="true"/> if an owner was added, which must be returned separately; <see langword="false"/> if every owned reference
+        /// has been returned.</returns>
         /// <exception cref="InvalidOperationException">The reference count is at the maximum.</exception>
         public bool TryIncrement()
         {
@@ -184,9 +208,9 @@ public class BytePool
         }
 
         /// <summary>
-        /// Releases one owned reference. On the final release, a pooled array is offered back to its bucket.
+        /// Returns one owned reference. The last return offers a pooled array back to its pool.
         /// </summary>
-        /// <returns><see langword="null"/>, so that <c>owner = owner.Return();</c> clears the variable.</returns>
+        /// <returns>Always <see langword="null"/>, so that <c>owner = owner.Return();</c> clears the variable.</returns>
         /// <exception cref="InvalidOperationException">Every owned reference has already been returned.</exception>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public RentedArray? Return()
@@ -214,79 +238,79 @@ public class BytePool
         }
 
         /// <summary>
-        /// Creates a <see cref="RentedMemory"/> object from the current <see cref="RentedArray"/> instance.
+        /// Creates a writable view of the whole array, including any bytes beyond the requested length.
         /// </summary>
-        /// <returns>A view of the same bytes, without an additional owned reference.</returns>
+        /// <returns>A view that does not add an owner.</returns>
         public RentedMemory AsMemory()
             => new(this);
 
         /// <summary>
-        /// Creates a <see cref="RentedMemory"/> object by specifying the start index.
+        /// Creates a writable view from the specified index to the end of the array, including any bytes beyond the requested length.
         /// </summary>
-        /// <param name="start">The start index of the slice.</param>
-        /// <returns>A view of the same bytes, without an additional owned reference.</returns>
+        /// <param name="start">The index of the first byte.</param>
+        /// <returns>A view that does not add an owner.</returns>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="start"/> is negative or greater than the array length.</exception>
         public RentedMemory AsMemory(int start)
             => new(this, this.byteArray, start, this.byteArray.Length - start);
 
         /// <summary>
-        /// Creates a <see cref="RentedMemory"/> object by specifying the start index and length.
+        /// Creates a writable view of the specified range. Use <c>AsMemory(0, length)</c> to get a view of exactly the requested length.
         /// </summary>
-        /// <param name="start">The start index of the slice.</param>
-        /// <param name="length">The length of the slice.</param>
-        /// <returns>A view of the same bytes, without an additional owned reference.</returns>
+        /// <param name="start">The index of the first byte.</param>
+        /// <param name="length">The number of bytes.</param>
+        /// <returns>A view that does not add an owner.</returns>
         /// <exception cref="ArgumentOutOfRangeException">The range is outside the array.</exception>
         public RentedMemory AsMemory(int start, int length)
             => new(this, this.byteArray, start, length);
 
         /// <summary>
-        /// Creates a <see cref="RentedReadOnlyMemory"/> object from the current <see cref="RentedArray"/> instance.
+        /// Creates a read-only view of the whole array, including any bytes beyond the requested length.
         /// </summary>
-        /// <returns>A view of the same bytes, without an additional owned reference.</returns>
+        /// <returns>A view that does not add an owner.</returns>
         public RentedReadOnlyMemory AsReadOnlyMemory()
             => new(this);
 
         /// <summary>
-        /// Creates a <see cref="RentedReadOnlyMemory"/> object by specifying the start index.
+        /// Creates a read-only view from the specified index to the end of the array, including any bytes beyond the requested length.
         /// </summary>
-        /// <param name="start">The start index of the slice.</param>
-        /// <returns>A view of the same bytes, without an additional owned reference.</returns>
+        /// <param name="start">The index of the first byte.</param>
+        /// <returns>A view that does not add an owner.</returns>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="start"/> is negative or greater than the array length.</exception>
         public RentedReadOnlyMemory AsReadOnlyMemory(int start)
             => new(this, this.byteArray, start, this.byteArray.Length - start);
 
         /// <summary>
-        /// Creates a <see cref="RentedReadOnlyMemory"/> object by specifying the start index and length.
+        /// Creates a read-only view of the specified range.
         /// </summary>
-        /// <param name="start">The start index of the slice.</param>
-        /// <param name="length">The length of the slice.</param>
-        /// <returns>A view of the same bytes, without an additional owned reference.</returns>
+        /// <param name="start">The index of the first byte.</param>
+        /// <param name="length">The number of bytes.</param>
+        /// <returns>A view that does not add an owner.</returns>
         /// <exception cref="ArgumentOutOfRangeException">The range is outside the array.</exception>
         public RentedReadOnlyMemory AsReadOnlyMemory(int start, int length)
             => new(this, this.byteArray, start, length);
 
         /// <summary>
-        /// Creates a <see cref="Span{T}"/> object from the current <see cref="RentedArray"/> instance.
+        /// Gets a span over the whole array, including any bytes beyond the requested length.
         /// </summary>
-        /// <returns>A <see cref="Span{T}"/> object.</returns>
+        /// <returns>A span that must not be used after the last return.</returns>
         public Span<byte> AsSpan()
             => new(this.byteArray);
 
         /// <summary>
-        /// Creates a <see cref="Span{T}"/> object by specifying the start index.
+        /// Gets a span from the specified index to the end of the array, including any bytes beyond the requested length.
         /// </summary>
-        /// <param name="start">The start index of the slice.</param>
-        /// <returns>A <see cref="Span{T}"/> object.</returns>
+        /// <param name="start">The index of the first byte.</param>
+        /// <returns>A span that must not be used after the last return.</returns>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="start"/> is negative or greater than the array length.</exception>
         public Span<byte> AsSpan(int start)
             => new(this.byteArray, start, this.byteArray.Length - start);
 
         /// <summary>
-        /// Creates a <see cref="Span{T}"/> object by specifying the start index and length.
+        /// Gets a span over the specified range.
         /// </summary>
-        /// <param name="start">The start index of the slice.</param>
-        /// <param name="length">The length of the slice.</param>
-        /// <returns>A <see cref="Span{T}"/> object.</returns>
+        /// <param name="start">The index of the first byte.</param>
+        /// <param name="length">The number of bytes.</param>
+        /// <returns>A span that must not be used after the last return.</returns>
         /// <exception cref="ArgumentOutOfRangeException">The range is outside the array.</exception>
         public Span<byte> AsSpan(int start, int length)
             => new(this.byteArray, start, length);
@@ -304,12 +328,15 @@ public class BytePool
     }
 
     /// <summary>
-    /// Provides a writable byte-memory view with optional reference-counted ownership.
+    /// A writable view of a range of bytes, usually of a <see cref="RentedArray"/> that tracks its owners.
     /// </summary>
     /// <remarks>
-    /// Copying, slicing, or converting a view does not increment the reference count.
-    /// Use <see cref="IncrementAndShare" /> for an additional owner. Return or dispose each owned
-    /// reference once; doing so does not clear this struct or its copies.
+    /// <b>Ownership:</b> Creating, copying, slicing, or converting a view does not add an owner; <see cref="IncrementAndShare"/> does.
+    /// <see cref="Return"/> and <see cref="Dispose"/> return one owned reference of the underlying array, so call one of them once per owned
+    /// reference, not once per view.<br/>
+    /// <b>Untracked views:</b> A view without an <see cref="Owner"/> (<see cref="Empty"/>, or created by
+    /// <see cref="CreateFrom(ReadOnlyMemory{byte})"/>) needs no return; returning it does nothing.<br/>
+    /// <b>After returning:</b> This struct and its copies are not cleared. Do not use them once every owned reference has been returned.
     /// </remarks>
     public readonly struct RentedMemory : IDisposable
     {
@@ -319,11 +346,10 @@ public class BytePool
         public static readonly RentedMemory Empty = default;
 
         /// <summary>
-        /// Creates a view of the specified byte array, tracked by a new single-owner <see cref="RentedArray"/>.<br/>
-        /// The byte array is not added to a pool after the final return.
+        /// Creates a tracked view of an array that does not belong to a pool, for APIs that expect a <see cref="RentedMemory"/>.
         /// </summary>
-        /// <param name="source">The source byte array.</param>
-        /// <returns>A new <see cref="RentedMemory"/> instance with one owned reference.</returns>
+        /// <param name="source">The byte array. It is not copied.</param>
+        /// <returns>A view with one owned reference. It follows the same rules as a rented one, but the last return releases nothing.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="source"/> is <see langword="null"/>.</exception>
         public static RentedMemory CreateFrom(byte[] source)
         {
@@ -331,13 +357,12 @@ public class BytePool
         }
 
         /// <summary>
-        /// Creates a view of a range of the specified byte array, tracked by a new single-owner <see cref="RentedArray"/>.<br/>
-        /// The byte array is not added to a pool after the final return.
+        /// Creates a tracked view of a range of an array that does not belong to a pool.
         /// </summary>
-        /// <param name="source">The source byte array.</param>
-        /// <param name="start">The index at which to begin the memory.</param>
-        /// <param name="length">The number of items in the memory.</param>
-        /// <returns>A new <see cref="RentedMemory"/> instance with one owned reference.</returns>
+        /// <param name="source">The byte array. It is not copied.</param>
+        /// <param name="start">The index of the first byte.</param>
+        /// <param name="length">The number of bytes.</param>
+        /// <returns>A view with one owned reference. It follows the same rules as a rented one, but the last return releases nothing.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="source"/> is <see langword="null"/>.</exception>
         /// <exception cref="ArgumentOutOfRangeException">The range is outside <paramref name="source"/>.</exception>
         public static RentedMemory CreateFrom(byte[] source, int start, int length)
@@ -346,10 +371,13 @@ public class BytePool
         }
 
         /// <summary>
-        /// Wraps array-backed memory without copying or tracking ownership.
+        /// Creates an untracked view of existing memory, without copying it. The view needs no return.
         /// </summary>
-        /// <param name="source">The memory to wrap.</param>
-        /// <returns>A view over the underlying array, or an empty view if the array cannot be obtained.</returns>
+        /// <param name="source">The memory. It must be backed by an array.</param>
+        /// <returns>A view over the same bytes, or an empty view if <paramref name="source"/> is not backed by an array.</returns>
+        /// <remarks>
+        /// The view is writable even though <paramref name="source"/> is read-only; do not write to memory that must not change.
+        /// </remarks>
         public static RentedMemory CreateFrom(ReadOnlyMemory<byte> source)
         {
             if (MemoryMarshal.TryGetArray<byte>(source, out var segment) &&
@@ -393,53 +421,54 @@ public class BytePool
         private readonly int length;
 
         /// <summary>
-        /// Gets a value indicating whether a tracked owner has outstanding references, including for an unpooled array.
+        /// Gets a value indicating whether the underlying array has an owned reference that has not been returned yet. Always <see langword="false"/>
+        /// for an untracked view.
         /// </summary>
         public bool IsRented => this.array != null && this.array.IsRented;
 
         /// <summary>
-        /// Gets a value indicating whether there is no tracked owner or its reference count has reached zero.
+        /// Gets a value indicating whether every owned reference has been returned. Always <see langword="true"/> for an untracked view.
         /// </summary>
         public bool IsReturned => this.array == null || this.array.IsReturned;
 
         /// <summary>
-        /// Gets a value indicating whether the memory is empty.
+        /// Gets a value indicating whether the view has no bytes.
         /// </summary>
         public bool IsEmpty => this.length == 0;
 
         /// <summary>
-        /// Gets the number of bytes in the memory.
+        /// Gets the number of bytes in the view.
         /// </summary>
         public int Length => this.length;
 
         /// <summary>
-        /// Gets the tracked array owner, or <see langword="null"/> for an untracked view.
+        /// Gets the handle that tracks the owners of the underlying array, or <see langword="null"/> for an untracked view.
         /// </summary>
         public RentedArray? Owner => this.array;
 
         /// <summary>
-        /// Gets a <see cref="Span{T}"/> over the memory.
+        /// Gets a span over the bytes of the view.
         /// </summary>
         public Span<byte> Span => new(this.byteArray, this.start, this.length);
 
         /// <summary>
-        /// Gets a <see cref="Memory{T}"/> over the memory.
+        /// Gets a <see cref="Memory{T}"/> over the bytes of the view. It does not track ownership.
         /// </summary>
         public Memory<byte> Memory => new(this.byteArray, this.start, this.length);
 
         /// <summary>
-        /// Gets a read-only view without acquiring another owned reference.
+        /// Gets a read-only view of the same bytes, without adding an owner.
         /// </summary>
         public RentedReadOnlyMemory ReadOnly => new(this.array, this.byteArray, this.start, this.length);
 
         #endregion
 
         /// <summary>
-        /// Acquires another owned reference, if this view has a tracked owner.
+        /// Adds an owner. Call this before passing the view to another component that will return it independently.
         /// </summary>
-        /// <returns>A view sharing the same bytes; return its owned reference separately.</returns>
-        /// <exception cref="InvalidOperationException">The tracked owner has been returned,
-        /// or its reference count is at the maximum.</exception>
+        /// <returns>A view of the same bytes. Return the added reference separately, exactly once. For an untracked view, nothing is counted and no
+        /// return is needed.</returns>
+        /// <exception cref="InvalidOperationException">Every owned reference has been returned, or the reference count is at the maximum.</exception>
         public RentedMemory IncrementAndShare()
         {
             // An untracked view wraps an ordinary byte array, so no reference is counted.
@@ -448,11 +477,11 @@ public class BytePool
         }
 
         /// <summary>
-        /// Acquires another owned reference, if this view has a tracked owner.
+        /// Adds an owner and returns a read-only view. Call this before passing the view to another component that will return it independently.
         /// </summary>
-        /// <returns>A read-only view sharing the same bytes; return its owned reference separately.</returns>
-        /// <exception cref="InvalidOperationException">The tracked owner has been returned,
-        /// or its reference count is at the maximum.</exception>
+        /// <returns>A read-only view of the same bytes. Return the added reference separately, exactly once. For an untracked view, nothing is
+        /// counted and no return is needed.</returns>
+        /// <exception cref="InvalidOperationException">Every owned reference has been returned, or the reference count is at the maximum.</exception>
         public RentedReadOnlyMemory IncrementAndShareReadOnly()
         {
             // An untracked view wraps an ordinary byte array, so no reference is counted.
@@ -461,10 +490,11 @@ public class BytePool
         }
 
         /// <summary>
-        /// Attempts to acquire another owned reference.
+        /// Attempts to add an owner. Unlike <see cref="IncrementAndShare"/>, this returns <see langword="false"/> instead of throwing when the array
+        /// has already been returned.
         /// </summary>
-        /// <returns><see langword="true"/> if acquired or no owner is tracked;
-        /// <see langword="false"/> if the tracked owner has been returned.</returns>
+        /// <returns><see langword="true"/> if an owner was added, which must be returned separately, or the view is untracked;
+        /// <see langword="false"/> if every owned reference has been returned.</returns>
         /// <exception cref="InvalidOperationException">The reference count is at the maximum.</exception>
         public bool TryIncrement()
         {
@@ -477,10 +507,10 @@ public class BytePool
         }
 
         /// <summary>
-        /// Creates a slice from the specified offset without acquiring another owned reference.
+        /// Creates a view from the specified offset to the end of this view, without adding an owner.
         /// </summary>
-        /// <param name="start">The index at which to begin the slice.</param>
-        /// <returns>A view of the bytes from <paramref name="start"/> to the end of this view.</returns>
+        /// <param name="start">The offset of the first byte in this view.</param>
+        /// <returns>A view of the remaining bytes.</returns>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="start"/> is negative or greater than <see cref="Length"/>.</exception>
         public RentedMemory Slice(int start)
         {
@@ -489,10 +519,10 @@ public class BytePool
         }
 
         /// <summary>
-        /// Creates a slice of the specified range without acquiring another owned reference.
+        /// Creates a view of a range of this view, without adding an owner.
         /// </summary>
-        /// <param name="start">The index at which to begin the slice.</param>
-        /// <param name="length">The number of elements to include in the slice.</param>
+        /// <param name="start">The offset of the first byte in this view.</param>
+        /// <param name="length">The number of bytes.</param>
         /// <returns>A view of the specified range.</returns>
         /// <exception cref="ArgumentOutOfRangeException">The range is outside this view.</exception>
         public RentedMemory Slice(int start, int length)
@@ -503,11 +533,11 @@ public class BytePool
         }
 
         /// <summary>
-        /// Releases one owned reference; untracked views require no action.
-        /// A pooled array is offered back to its bucket on the final release.
+        /// Returns one owned reference of the underlying array. The last return offers a pooled array back to its pool. Does nothing for an untracked
+        /// view.
         /// </summary>
-        /// <returns>An empty view. The current struct and its copies are unchanged.</returns>
-        /// <exception cref="InvalidOperationException">The tracked owner has already been returned.</exception>
+        /// <returns>Always an empty view, so that <c>memory = memory.Return();</c> clears the variable. Copies are not cleared.</returns>
+        /// <exception cref="InvalidOperationException">Every owned reference has already been returned.</exception>
         public RentedMemory Return()
         {
             this.array?.Return();
@@ -523,12 +553,15 @@ public class BytePool
     }
 
     /// <summary>
-    /// Provides a read-only byte-memory view with optional reference-counted ownership.
+    /// A read-only view of a range of bytes, usually of a <see cref="RentedArray"/> that tracks its owners.
     /// </summary>
     /// <remarks>
-    /// Copying, slicing, or converting a view does not increment the reference count.
-    /// Use <see cref="IncrementAndShare" /> for an additional owner. Return or dispose each owned
-    /// reference once; doing so does not clear this struct or its copies.
+    /// <b>Ownership:</b> Creating, copying, slicing, or converting a view does not add an owner; <see cref="IncrementAndShare"/> does.
+    /// <see cref="Return"/> and <see cref="Dispose"/> return one owned reference of the underlying array, so call one of them once per owned
+    /// reference, not once per view.<br/>
+    /// <b>Untracked views:</b> A view without an <see cref="Owner"/> (<see cref="Empty"/>, or created by
+    /// <see cref="CreateFrom(ReadOnlyMemory{byte})"/>) needs no return; returning it does nothing.<br/>
+    /// <b>After returning:</b> This struct and its copies are not cleared. Do not use them once every owned reference has been returned.
     /// </remarks>
     public readonly struct RentedReadOnlyMemory : IDisposable
     {
@@ -538,11 +571,10 @@ public class BytePool
         public static readonly RentedReadOnlyMemory Empty = default;
 
         /// <summary>
-        /// Creates a view of the specified byte array, tracked by a new single-owner <see cref="RentedArray"/>.<br/>
-        /// The byte array is not added to a pool after the final return.
+        /// Creates a tracked view of an array that does not belong to a pool, for APIs that expect a <see cref="RentedReadOnlyMemory"/>.
         /// </summary>
-        /// <param name="source">The source byte array.</param>
-        /// <returns>A new <see cref="RentedReadOnlyMemory"/> instance with one owned reference.</returns>
+        /// <param name="source">The byte array. It is not copied.</param>
+        /// <returns>A view with one owned reference. It follows the same rules as a rented one, but the last return releases nothing.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="source"/> is <see langword="null"/>.</exception>
         public static RentedReadOnlyMemory CreateFrom(byte[] source)
         {
@@ -550,13 +582,12 @@ public class BytePool
         }
 
         /// <summary>
-        /// Creates a view of a range of the specified byte array, tracked by a new single-owner <see cref="RentedArray"/>.<br/>
-        /// The byte array is not added to a pool after the final return.
+        /// Creates a tracked view of a range of an array that does not belong to a pool.
         /// </summary>
-        /// <param name="source">The source byte array.</param>
-        /// <param name="start">The index at which to begin the memory.</param>
-        /// <param name="length">The number of items in the memory.</param>
-        /// <returns>A new <see cref="RentedReadOnlyMemory"/> instance with one owned reference.</returns>
+        /// <param name="source">The byte array. It is not copied.</param>
+        /// <param name="start">The index of the first byte.</param>
+        /// <param name="length">The number of bytes.</param>
+        /// <returns>A view with one owned reference. It follows the same rules as a rented one, but the last return releases nothing.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="source"/> is <see langword="null"/>.</exception>
         /// <exception cref="ArgumentOutOfRangeException">The range is outside <paramref name="source"/>.</exception>
         public static RentedReadOnlyMemory CreateFrom(byte[] source, int start, int length)
@@ -565,10 +596,10 @@ public class BytePool
         }
 
         /// <summary>
-        /// Wraps array-backed memory without copying or tracking ownership.
+        /// Creates an untracked view of existing memory, without copying it. The view needs no return.
         /// </summary>
-        /// <param name="source">The memory to wrap.</param>
-        /// <returns>A view over the underlying array, or an empty view if the array cannot be obtained.</returns>
+        /// <param name="source">The memory. It must be backed by an array.</param>
+        /// <returns>A view over the same bytes, or an empty view if <paramref name="source"/> is not backed by an array.</returns>
         public static RentedReadOnlyMemory CreateFrom(ReadOnlyMemory<byte> source)
         {
             if (MemoryMarshal.TryGetArray<byte>(source, out var segment) &&
@@ -612,54 +643,55 @@ public class BytePool
         private readonly int length;
 
         /// <summary>
-        /// Gets a value indicating whether a tracked owner has outstanding references, including for an unpooled array.
+        /// Gets a value indicating whether the underlying array has an owned reference that has not been returned yet. Always <see langword="false"/>
+        /// for an untracked view.
         /// </summary>
         public bool IsRented => this.array != null && this.array.IsRented;
 
         /// <summary>
-        /// Gets a value indicating whether there is no tracked owner or its reference count has reached zero.
+        /// Gets a value indicating whether every owned reference has been returned. Always <see langword="true"/> for an untracked view.
         /// </summary>
         public bool IsReturned => this.array == null || this.array.IsReturned;
 
         /// <summary>
-        /// Gets a value indicating whether the memory is empty.
+        /// Gets a value indicating whether the view has no bytes.
         /// </summary>
         public bool IsEmpty => this.length == 0;
 
         /// <summary>
-        /// Gets the number of bytes in the memory.
+        /// Gets the number of bytes in the view.
         /// </summary>
         public int Length => this.length;
 
         /// <summary>
-        /// Gets the tracked array owner, or <see langword="null"/> for an untracked view.
+        /// Gets the handle that tracks the owners of the underlying array, or <see langword="null"/> for an untracked view.
         /// </summary>
         public RentedArray? Owner => this.array;
 
         /// <summary>
-        /// Gets a <see cref="ReadOnlySpan{T}"/> over the memory.
+        /// Gets a read-only span over the bytes of the view.
         /// </summary>
-        /// <remarks>Use <see cref="UnsafeMemory"/> when a writable view is required.</remarks>
         public ReadOnlySpan<byte> Span => new(this.byteArray, this.start, this.length);
 
         /// <summary>
-        /// Gets a <see cref="ReadOnlyMemory{T}"/> over the memory.
+        /// Gets a <see cref="ReadOnlyMemory{T}"/> over the bytes of the view. It does not track ownership.
         /// </summary>
         public ReadOnlyMemory<byte> Memory => new(this.byteArray, this.start, this.length);
 
         /// <summary>
-        /// Gets a writable view without acquiring another owned reference.
+        /// Gets a writable view of the same bytes, without adding an owner. Write to it only if no other user of the bytes expects them to stay
+        /// unchanged.
         /// </summary>
         public RentedMemory UnsafeMemory => new(this.array, this.byteArray, this.start, this.length);
 
         #endregion
 
         /// <summary>
-        /// Acquires another owned reference, if this view has a tracked owner.
+        /// Adds an owner. Call this before passing the view to another component that will return it independently.
         /// </summary>
-        /// <returns>A view sharing the same bytes; return its owned reference separately.</returns>
-        /// <exception cref="InvalidOperationException">The tracked owner has been returned,
-        /// or its reference count is at the maximum.</exception>
+        /// <returns>A view of the same bytes. Return the added reference separately, exactly once. For an untracked view, nothing is counted and no
+        /// return is needed.</returns>
+        /// <exception cref="InvalidOperationException">Every owned reference has been returned, or the reference count is at the maximum.</exception>
         public RentedReadOnlyMemory IncrementAndShare()
         {
             // An untracked view wraps an ordinary byte array, so no reference is counted.
@@ -668,10 +700,11 @@ public class BytePool
         }
 
         /// <summary>
-        /// Attempts to acquire another owned reference.
+        /// Attempts to add an owner. Unlike <see cref="IncrementAndShare"/>, this returns <see langword="false"/> instead of throwing when the array
+        /// has already been returned.
         /// </summary>
-        /// <returns><see langword="true"/> if acquired or no owner is tracked;
-        /// <see langword="false"/> if the tracked owner has been returned.</returns>
+        /// <returns><see langword="true"/> if an owner was added, which must be returned separately, or the view is untracked;
+        /// <see langword="false"/> if every owned reference has been returned.</returns>
         /// <exception cref="InvalidOperationException">The reference count is at the maximum.</exception>
         public bool TryIncrement()
         {
@@ -684,10 +717,10 @@ public class BytePool
         }
 
         /// <summary>
-        /// Creates a slice from the specified offset without acquiring another owned reference.
+        /// Creates a view from the specified offset to the end of this view, without adding an owner.
         /// </summary>
-        /// <param name="start">The index at which to begin the slice.</param>
-        /// <returns>A view of the bytes from <paramref name="start"/> to the end of this view.</returns>
+        /// <param name="start">The offset of the first byte in this view.</param>
+        /// <returns>A view of the remaining bytes.</returns>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="start"/> is negative or greater than <see cref="Length"/>.</exception>
         public RentedReadOnlyMemory Slice(int start)
         {
@@ -696,10 +729,10 @@ public class BytePool
         }
 
         /// <summary>
-        /// Creates a slice of the specified range without acquiring another owned reference.
+        /// Creates a view of a range of this view, without adding an owner.
         /// </summary>
-        /// <param name="start">The index at which to begin the slice.</param>
-        /// <param name="length">The number of elements to include in the slice.</param>
+        /// <param name="start">The offset of the first byte in this view.</param>
+        /// <param name="length">The number of bytes.</param>
         /// <returns>A view of the specified range.</returns>
         /// <exception cref="ArgumentOutOfRangeException">The range is outside this view.</exception>
         public RentedReadOnlyMemory Slice(int start, int length)
@@ -710,11 +743,11 @@ public class BytePool
         }
 
         /// <summary>
-        /// Releases one owned reference; untracked views require no action.
-        /// A pooled array is offered back to its bucket on the final release.
+        /// Returns one owned reference of the underlying array. The last return offers a pooled array back to its pool. Does nothing for an untracked
+        /// view.
         /// </summary>
-        /// <returns>An empty view. The current struct and its copies are unchanged.</returns>
-        /// <exception cref="InvalidOperationException">The tracked owner has already been returned.</exception>
+        /// <returns>Always an empty view, so that <c>memory = memory.Return();</c> clears the variable. Copies are not cleared.</returns>
+        /// <exception cref="InvalidOperationException">Every owned reference has already been returned.</exception>
         public RentedReadOnlyMemory Return()
         {
             this.array?.Return();
@@ -755,14 +788,13 @@ public class BytePool
     }
 
     /// <summary>
-    /// Creates a new instance of the <see cref="BytePool"/> class.<br/>
-    /// Smaller array buckets retain more arrays, up to the requested limit.
-    /// Bucket limits are rounded up to powers of two, with a minimum of two arrays.
+    /// Creates a pool that retains more arrays of small lengths than of large ones: 2 arrays of the largest length and of the next smaller one, and
+    /// then twice as many for each smaller length, up to the limit.
     /// </summary>
-    /// <param name="maxArrayLength">The largest pooled array length, rounded up to a power of two.
-    /// Nonpositive values use the default maximum (16 MiB); values above 2^30 are clamped to 2^30.</param>
-    /// <param name="poolLimit">The requested retention limit per bucket, before capacity rounding.</param>
-    /// <returns>A new instance of the <see cref="BytePool"/> class.</returns>
+    /// <param name="maxArrayLength">The largest pooled array length, rounded up to a power of two. Nonpositive values select 16 MiB; values above
+    /// 2^30 select 2^30.</param>
+    /// <param name="poolLimit">The maximum number of arrays to retain per length, rounded up to a power of two (at least 2).</param>
+    /// <returns>A new, empty pool.</returns>
     public static BytePool CreateExponential(int maxArrayLength = DefaultMaxArrayLength, int poolLimit = DefaultPoolLimit)
     {
         var bytePool = new BytePool();
@@ -778,13 +810,15 @@ public class BytePool
     }
 
     /// <summary>
-    /// Creates a new instance of the <see cref="BytePool"/> class.<br/>
-    /// Each bucket uses the requested array count, rounded up to a power of two with a minimum of two.
+    /// Creates a pool that retains the same number of arrays for every length.
     /// </summary>
-    /// <param name="maxArrayLength">The largest pooled array length, rounded up to a power of two.
-    /// Nonpositive values use the default maximum (16 MiB); values above 2^30 are clamped to 2^30.</param>
-    /// <param name="poolLimit">The requested retention limit per bucket, before capacity rounding.</param>
-    /// <returns>A new instance of the <see cref="BytePool"/> class.</returns>
+    /// <param name="maxArrayLength">The largest pooled array length, rounded up to a power of two. Nonpositive values select 16 MiB; values above
+    /// 2^30 select 2^30.</param>
+    /// <param name="poolLimit">The maximum number of arrays to retain per length, rounded up to a power of two (at least 2).</param>
+    /// <returns>A new, empty pool.</returns>
+    /// <remarks>
+    /// Check <see cref="CalculateMaxMemoryUsage"/>: retaining many arrays of large lengths can hold a lot of memory.
+    /// </remarks>
     public static BytePool CreateFlat(int maxArrayLength = DefaultMaxArrayLength, int poolLimit = DefaultPoolLimit)
     {
         var bytePool = new BytePool();
@@ -818,13 +852,13 @@ public class BytePool
     #endregion
 
     /// <summary>
-    /// Sets the pool limit of the bucket that serves the specified array length,
-    /// creating the bucket if it does not exist yet.
+    /// Sets how many arrays are retained in the bucket that serves the specified length, creating the bucket if necessary.
     /// </summary>
-    /// <param name="arrayLength">The array length identifying the bucket. Values below 1 or above 2^30 are ignored.</param>
-    /// <param name="poolLimit">The requested retained array count, rounded up to a power of two with a minimum of two.</param>
-    /// <remarks>Any arrays already pooled in the bucket are discarded. This is not thread-safe;
-    /// call it during setup, before the pool is shared.</remarks>
+    /// <param name="arrayLength">A length served by the bucket. Values below 1 or above 2^30 are ignored.</param>
+    /// <param name="poolLimit">The maximum number of arrays to retain, rounded up to a power of two (at least 2).</param>
+    /// <remarks>
+    /// Arrays already retained in the bucket are discarded. This is not thread-safe; call it before the pool is shared.
+    /// </remarks>
     public void SetPoolLimit(int arrayLength, int poolLimit)
     {
         if (arrayLength < 1 || arrayLength > MaxPooledArrayLength)
@@ -844,14 +878,16 @@ public class BytePool
     }
 
     /// <summary>
-    /// Rents an array of at least the requested length, allocating one if necessary.
+    /// Rents an array of at least the specified length, allocating one if the pool has none.
     /// </summary>
-    /// <param name="minimumLength">The minimum length of the byte array.</param>
-    /// <returns>A <see cref="RentedArray"/> with one owned reference. The array is not cleared.
-    /// A pooled array has the bucket's power-of-two length. When no bucket serves the requested length (including 0),
-    /// an unpooled array of exactly that length is used. Zero-length rentals share <see cref="Array.Empty{T}"/>
-    /// but have independent ownership handles.</returns>
+    /// <param name="minimumLength">The minimum length of the array.</param>
+    /// <returns>A handle with one owned reference; call <see cref="RentedArray.Return"/> or <see cref="RentedArray.Dispose"/> when
+    /// finished.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="minimumLength"/> is negative.</exception>
+    /// <remarks>
+    /// The array is not cleared, and a pooled array is as long as its bucket: the next power of two. A length of 0, or above the largest bucket,
+    /// gives an unpooled array of exactly that length, whose handle follows the same rules.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public RentedArray Rent(int minimumLength)
     {

@@ -18,31 +18,68 @@ using Arc.Collections.HotMethod;
 namespace Arc.Collections;
 
 /// <summary>
-/// Stores sorted key/value pairs with duplicate keys in insertion order.
+/// A sorted map that allows duplicate keys, implemented as a red-black tree with a linked list per duplicate key. Its nodes can be held, navigated,
+/// and reused.
 /// </summary>
-/// <typeparam name="TKey">The type of keys in the collection.</typeparam>
-/// <typeparam name="TValue">The type of values in the collection.</typeparam>
+/// <typeparam name="TKey">The type of keys in the map.</typeparam>
+/// <typeparam name="TValue">The type of values in the map.</typeparam>
 /// <remarks>
-/// Key lookup, insertion, and removal take O(log n) time; operations that match a value
-/// (<see cref="FindNode(TKey, TValue)"/> and <see cref="Remove(TKey, TValue)"/>) also scan the key's duplicate group.
-/// Null keys are supported: the default comparer orders null first (last when the map is reversed),
-/// and a custom comparer receives null keys and defines their order.
-/// With the default comparer, a non-null key whose runtime type implements <see cref="IComparable{T}"/>
-/// of <typeparamref name="TKey"/> is compared through that interface, so keys typed as an interface or base class work.
-/// Map order is key order (descending when the map is reversed), with entries of equal keys in insertion order.
-/// The indexer getter returns the first matching value; the setter adds another entry.
-/// Duplicate groups use circular linked lists.
-/// Active nodes passed to node operations must belong to this map; ownership is not checked.
-/// Advancing an enumerator after the map is modified throws <see cref="InvalidOperationException"/>;
-/// <see cref="SetNodeValue(Node, TValue)"/> and <see cref="Node.UnsafeChangeValue(TValue)"/> do not count as modifications.
+/// <b>Use when:</b> You need several entries per key in sort order, with O(log n) insertion and removal. Use <see cref="OrderedMap{TKey, TValue}"/>
+/// for unique keys, <see cref="OrderedMultiSet{T}"/> when there is no value, and <see cref="OrderedKeyValueList{TKey, TValue}"/> for access by
+/// index.<br/>
+/// <b>Duplicate keys:</b> <see cref="Add(TKey, TValue)"/> and the indexer setter always add an entry, after the existing entries with that key;
+/// neither replaces a value. Members that act on one entry (<see cref="TryGetValue(TKey, out TValue)"/>, <see cref="FindFirstNode(TKey)"/>,
+/// <see cref="Remove(TKey)"/>, the indexer getter) use the oldest entry with the key. Use <see cref="EnumerateValues(TKey)"/> or
+/// <see cref="EnumerateNodes(TKey)"/> to visit all of them.<br/>
+/// <b>Order:</b> "Map order" is the key order (ascending by <see cref="Comparer"/>, or descending when created with <c>reverse: true</c>), with
+/// entries of equal keys in insertion order, even in a reversed map. Keys are equal when the comparer returns 0; <c>Equals</c> is not used.<br/>
+/// <b>Null keys:</b> Supported. The default comparer orders null first (last when the map is reversed); a custom comparer receives null keys and
+/// decides their order.<br/>
+/// <b>Interface and base-class keys:</b> With the default comparer, a non-null key whose runtime type implements <see cref="IComparable{T}"/> of
+/// <typeparamref name="TKey"/> is compared through that interface.<br/>
+/// <b>Nodes:</b> A <see cref="Node"/> stays valid until it is removed; it then becomes unused and can be passed to
+/// <see cref="Add(TKey, TValue, Node)"/> to avoid an allocation. Pass only nodes of this map to node operations: ownership is not checked, and an
+/// active node of another map corrupts both maps.<br/>
+/// <b>Enumeration:</b> In map order, without allocation when <c>foreach</c> is used on the concrete type. Advancing an enumerator after the map is
+/// modified throws <see cref="InvalidOperationException"/>; <see cref="SetNodeValue(Node, TValue)"/> and <see cref="Node.UnsafeChangeValue(TValue)"/>
+/// do not count as modifications.<br/>
+/// <b>Complexity:</b> Key operations are O(log n). Operations that also match a value (<see cref="FindNode(TKey, TValue)"/>,
+/// <see cref="Remove(TKey, TValue)"/>) scan the entries of that key.<br/>
+/// <b>Thread safety:</b> Concurrent reads are safe while no thread writes; otherwise, synchronize all access.
 /// </remarks>
+/// <example>
+/// <code>
+/// var map = new OrderedMultiMap&lt;int, string&gt;();
+/// map.Add(1, "a");
+/// map.Add(1, "b"); // A second entry with the same key.
+/// map.Add(0, "c");
+///
+/// foreach (var (key, value) in map)
+/// {
+///     Console.WriteLine($"{key}: {value}"); // 0: c, 1: a, 1: b
+/// }
+///
+/// foreach (var value in map.EnumerateValues(1))
+/// {
+///     Console.WriteLine(value); // a, b
+/// }
+///
+/// map.Remove(1, "b"); // Removes one entry; map.Remove(1) would remove the oldest entry, "a".
+/// </code>
+/// </example>
 public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TValue>>
 {
     #region Node
 
     /// <summary>
-    /// Represents a node in the map.
+    /// An entry of an <see cref="OrderedMultiMap{TKey, TValue}"/>, linked to its neighbors in map order. The map creates nodes; they cannot be
+    /// constructed directly.
     /// </summary>
+    /// <remarks>
+    /// Read the key and value from <see cref="Key"/> and <see cref="Value"/>. To change them, use <see cref="SetNodeKey(Node, TKey)"/> and
+    /// <see cref="SetNodeValue(Node, TValue)"/> on the map. Removing the entry makes the node unused; it can then be passed to
+    /// <see cref="Add(TKey, TValue, Node)"/> for reuse.
+    /// </remarks>
     public class Node
     {
         internal Node(TKey key, TValue value, NodeColor color)
@@ -53,12 +90,12 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
         }
 
         /// <summary>
-        /// Gets the key stored in the node.
+        /// Gets the key stored in the node, or the default value if the node is unused.
         /// </summary>
         public TKey Key { get; internal set; }
 
         /// <summary>
-        /// Gets the value stored in the node.
+        /// Gets the value stored in the node, or the default value if the node is unused.
         /// </summary>
         public TValue Value { get; internal set; }
 
@@ -117,9 +154,9 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
         public Node? Next => GetNextNode(this);
 
         /// <summary>
-        /// Changes the value without checking whether the node is in use. Outstanding enumerators stay valid.
+        /// Changes the value in place, without checking whether the node is in use and without invalidating enumerators.
         /// </summary>
-        /// <param name="value">The value.</param>
+        /// <param name="value">The new value.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void UnsafeChangeValue(TValue value)
             => this.Value = value;
@@ -141,7 +178,7 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
         internal bool IsSingleNode => this.ListPrevious is null;
 
         /// <summary>
-        /// Returns a string representation of the node.
+        /// Returns a debugging string.
         /// </summary>
         /// <returns>The node color followed by its value.</returns>
         public override string ToString()
@@ -189,12 +226,12 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     private int count;
 
     /// <summary>
-    /// Gets the number of elements in the collection.
+    /// Gets the number of entries in the map, including those with duplicate keys.
     /// </summary>
     public int Count => this.count;
 
     /// <summary>
-    /// Gets a value indicating whether the collection is sorted in reverse order.
+    /// Gets a value indicating whether the keys are sorted in descending order.
     /// </summary>
     public bool IsReversed { get; }
 
@@ -209,13 +246,15 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     public IComparer<TKey> Comparer => this.comparer;
 
     /// <summary>
-    /// Gets the specialized tree-search implementation for <typeparamref name="TKey"/>, or <see langword="null"/>
-    /// when none is available. One is resolved only when <see cref="Comparer"/> is <see cref="Comparer{T}.Default"/>.
+    /// Gets the specialized search the map uses for <typeparamref name="TKey"/>, or <see langword="null"/> when none is available. This is
+    /// informational; the map uses it automatically. One is resolved only when <see cref="Comparer"/> is <see cref="Comparer{T}.Default"/> and the
+    /// key type is supported by <see cref="HotMethodResolver"/>.
     /// </summary>
     public IHotTreeMethod<TKey, TValue>? HotTreeMethod => this.hotTreeMethod;
 
     /// <summary>
-    /// Gets an allocation-free enumerable over the keys.
+    /// Gets the keys in map order, one per entry (duplicates are repeated), as a struct for <c>foreach</c>. It is a live view, not a snapshot or an
+    /// <see cref="ICollection{T}"/>.
     /// </summary>
     public KeyEnumerable Keys
     {
@@ -224,7 +263,7 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     }
 
     /// <summary>
-    /// Gets an allocation-free enumerable over the values.
+    /// Gets the values in map order, as a struct for <c>foreach</c>. It is a live view, not a snapshot or an <see cref="ICollection{T}"/>.
     /// </summary>
     public ValueEnumerable Values
     {
@@ -233,7 +272,7 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="OrderedMultiMap{TKey, TValue}"/> class.
+    /// Initializes a new instance of the <see cref="OrderedMultiMap{TKey, TValue}"/> class that is empty and uses the default comparer.
     /// </summary>
     /// <param name="reverse"><see langword="true"/> to sort the keys in descending order.</param>
     public OrderedMultiMap(bool reverse = false)
@@ -242,10 +281,10 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="OrderedMultiMap{TKey, TValue}"/> class.
+    /// Initializes a new instance of the <see cref="OrderedMultiMap{TKey, TValue}"/> class that is empty and uses the specified comparer.
     /// </summary>
     /// <param name="comparer">The comparer to use for the keys, or <see langword="null"/> for <see cref="Comparer{T}.Default"/>.</param>
-    /// <param name="reverse"><see langword="true"/> to sort the keys in descending order.</param>
+    /// <param name="reverse"><see langword="true"/> to sort the keys in descending order, that is, in the reverse of the comparer's order.</param>
     public OrderedMultiMap(IComparer<TKey>? comparer, bool reverse = false)
     {
         this.IsReversed = reverse;
@@ -254,7 +293,8 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="OrderedMultiMap{TKey, TValue}"/> class from a dictionary.
+    /// Initializes a new instance of the <see cref="OrderedMultiMap{TKey, TValue}"/> class with the entries of a dictionary, using the default
+    /// comparer. To copy any other sequence, add its entries one by one.
     /// </summary>
     /// <param name="dictionary">The dictionary whose entries are copied.</param>
     /// <param name="reverse"><see langword="true"/> to sort the keys in descending order.</param>
@@ -265,7 +305,8 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="OrderedMultiMap{TKey, TValue}"/> class from a dictionary.
+    /// Initializes a new instance of the <see cref="OrderedMultiMap{TKey, TValue}"/> class with the entries of a dictionary, using the specified
+    /// comparer. To copy any other sequence, add its entries one by one.
     /// </summary>
     /// <param name="dictionary">The dictionary whose entries are copied.</param>
     /// <param name="comparer">The comparer to use for the keys, or <see langword="null"/> for <see cref="Comparer{T}.Default"/>.</param>
@@ -305,12 +346,13 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     }
 
     /// <summary>
-    /// Gets the value of the first node with the specified key.
-    /// Setting a value always adds a new entry, like <see cref="Add(TKey, TValue)"/>; it never replaces an existing value.
+    /// Gets the value of the oldest entry with the specified key. The setter always adds an entry, like <see cref="Add(TKey, TValue)"/>; it never
+    /// replaces a value. To replace one, use <see cref="SetNodeValue(Node, TValue)"/>.
     /// </summary>
     /// <param name="key">The key of the value.</param>
-    /// <returns>The value of the first node with <paramref name="key"/>.</returns>
-    /// <exception cref="KeyNotFoundException">The key does not exist (getter only).</exception>
+    /// <returns>The value of the oldest entry with <paramref name="key"/>.</returns>
+    /// <exception cref="KeyNotFoundException">The key does not exist (getter only). Use <see cref="TryGetValue(TKey, out TValue)"/> to test instead
+    /// of throwing.</exception>
     public TValue this[TKey key]
     {
         get
@@ -363,10 +405,10 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     }
 
     /// <summary>
-    /// Attempts to get the value associated with the specified key.
+    /// Attempts to get the value of the oldest entry with the specified key.
     /// </summary>
     /// <param name="key">The key to locate.</param>
-    /// <param name="value">When this method returns, the value of the first matching node; otherwise, the default value.</param>
+    /// <param name="value">When this method returns, the value of the oldest entry with <paramref name="key"/>; otherwise, the default value.</param>
     /// <returns><see langword="true"/> if the key was found; otherwise, <see langword="false"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetValue(TKey? key, [MaybeNullWhen(false)] out TValue value)
@@ -430,10 +472,11 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     }
 
     /// <summary>
-    /// Removes the first node with the specified key.
+    /// Removes one entry: the oldest one with the specified key. To remove every entry with the key, call this method until it returns
+    /// <see langword="false"/>.
     /// </summary>
     /// <param name="key">The key to remove.</param>
-    /// <returns><see langword="true"/> if a node was removed; otherwise, <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> if an entry was removed; otherwise, <see langword="false"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Remove(TKey? key)
     {
@@ -448,11 +491,11 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     }
 
     /// <summary>
-    /// Removes the first node with the specified key and value.
+    /// Removes one entry: the oldest one with the specified key and value.
     /// </summary>
     /// <param name="key">The key to remove.</param>
     /// <param name="value">The value to match, using <see cref="EqualityComparer{T}.Default"/>.</param>
-    /// <returns><see langword="true"/> if a node was removed; otherwise, <see langword="false"/>.</returns>
+    /// <returns><see langword="true"/> if an entry was removed; otherwise, <see langword="false"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Remove(TKey? key, TValue value)
     {
@@ -467,33 +510,35 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     }
 
     /// <summary>
-    /// Adds a new value. Duplicate keys are allowed; a duplicate is placed after the existing entries with that key.
+    /// Adds an entry. If the key already exists, the new entry is placed after the existing entries with that key.
     /// </summary>
     /// <param name="key">The key.</param>
     /// <param name="value">The value.</param>
-    /// <returns>The node holding the element, and a flag that is always <see langword="true"/>.</returns>
+    /// <returns><c>Node</c>: the new node. <c>NewlyAdded</c>: always <see langword="true"/>.</returns>
     public (Node Node, bool NewlyAdded) Add(TKey key, TValue value)
         => this.Probe(key, value, null);
 
     /// <summary>
-    /// Adds a new value, optionally reusing an unused node.
+    /// Adds an entry, storing it in an unused node instead of allocating one. If the key already exists, the new entry is placed after the existing
+    /// entries with that key.
     /// </summary>
     /// <param name="key">The key.</param>
     /// <param name="value">The value.</param>
-    /// <param name="reuse">A node to hold the new element if it is unused; otherwise, a new node is allocated.</param>
-    /// <returns>The node holding the element, and a flag that is always <see langword="true"/>.</returns>
+    /// <param name="reuse">A removed node. If it is still in use, it is left untouched and a new node is allocated.</param>
+    /// <returns><c>Node</c>: the node that holds the new entry. <c>NewlyAdded</c>: always <see langword="true"/>.</returns>
     public (Node Node, bool NewlyAdded) Add(TKey key, TValue value, Node reuse)
         => this.Probe(key, value, reuse);
 
     /// <summary>
-    /// Changes the key of an active node, keeping the same node object and value.
-    /// The node is placed after the existing entries with the new key.
+    /// Changes the key of an active node, keeping the same node object and value. The node is moved after the existing entries with the new key.
     /// </summary>
-    /// <param name="node">The node.</param>
+    /// <param name="node">An active node of this map.</param>
     /// <param name="key">The new key.</param>
-    /// <returns><see langword="true"/> if the key was changed; <see langword="false"/> if the node is unused
-    /// or <paramref name="key"/> compares equal to its current key.</returns>
-    /// <remarks>If the comparer throws, the map is unchanged.</remarks>
+    /// <returns><see langword="true"/> if the key was changed; <see langword="false"/> if the node is unused or <paramref name="key"/> compares equal
+    /// to its current key (the stored key is kept).</returns>
+    /// <remarks>
+    /// If the comparer throws, the map is unchanged.
+    /// </remarks>
     public bool SetNodeKey(Node node, TKey key)
     {
         if (node.IsUnused)
@@ -575,10 +620,10 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     }
 
     /// <summary>
-    /// Changes the value of an active node without invalidating enumerators. Unused nodes are ignored.
+    /// Changes the value of an active node without invalidating enumerators. An unused node is ignored.
     /// </summary>
-    /// <param name="node">The node.</param>
-    /// <param name="value">The value.</param>
+    /// <param name="node">An active node of this map.</param>
+    /// <param name="value">The new value.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetNodeValue(Node node, TValue value)
     {
@@ -589,10 +634,12 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     }
 
     /// <summary>
-    /// Removes the specified node. An unused node is ignored.
+    /// Removes the specified node without searching for its key. An unused node is ignored.
     /// </summary>
-    /// <param name="node">The node.</param>
-    /// <remarks>The removed node becomes unused and can be reused with <see cref="Add(TKey, TValue, Node)"/>.</remarks>
+    /// <param name="node">A node of this map. Ownership is not checked.</param>
+    /// <remarks>
+    /// The removed node becomes unused and can be reused with <see cref="Add(TKey, TValue, Node)"/>.
+    /// </remarks>
     public void RemoveNode(Node node)
     {
         if (node.IsUnused)
@@ -1040,10 +1087,10 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     }
 
     /// <summary>
-    /// Finds the first node with the specified key.
+    /// Finds the oldest entry with the specified key.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <returns>The first matching node, or <see langword="null"/> if not found.</returns>
+    /// <returns>The first matching node in map order, or <see langword="null"/> if not found.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Node? FindFirstNode(TKey? key)
     {
@@ -1052,11 +1099,11 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     }
 
     /// <summary>
-    /// Finds the first node with the specified key and value.
+    /// Finds the oldest entry with the specified key and value.
     /// </summary>
     /// <param name="key">The key.</param>
     /// <param name="value">The value to match, using <see cref="EqualityComparer{T}.Default"/>.</param>
-    /// <returns>The matching node, or <see langword="null"/> if not found.</returns>
+    /// <returns>The first matching node in map order, or <see langword="null"/> if not found.</returns>
     public Node? FindNode(TKey? key, TValue value)
     {
         var result = this.SearchFirstNode(this.root, key);
@@ -1089,10 +1136,11 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     }
 
     /// <summary>
-    /// Gets the first node equal to or after the specified key in map order.
+    /// Gets the first node at or after the specified key in map order. The key itself does not have to exist.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <returns>The first node at or after <paramref name="key"/> in map order, or <see langword="null"/> if none exists.</returns>
+    /// <returns>The first node at or after <paramref name="key"/> in map order (the oldest entry of its key), or <see langword="null"/> if none
+    /// exists.</returns>
     public Node? GetLowerBound(TKey? key)
     {
         var (cmp, node) = this.SearchFirstNode(this.root, key);
@@ -1105,10 +1153,11 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     }
 
     /// <summary>
-    /// Gets the last node equal to or before the specified key in map order.
+    /// Gets the last node at or before the specified key in map order. The key itself does not have to exist.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <returns>The last node at or before <paramref name="key"/> in map order, or <see langword="null"/> if none exists.</returns>
+    /// <returns>The last node at or before <paramref name="key"/> in map order (the newest entry of its key), or <see langword="null"/> if none
+    /// exists.</returns>
     public Node? GetUpperBound(TKey? key)
     {
         var (cmp, node) = this.SearchFirstNode(this.root, key);
@@ -1128,12 +1177,13 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     }
 
     /// <summary>
-    /// Gets the nodes delimiting the inclusive range between two keys in map order.
+    /// Gets the first and last nodes of the inclusive range between two keys, including duplicates. To visit the range, follow
+    /// <see cref="Node.Next"/> from <c>Lower</c> through <c>Upper</c>.
     /// </summary>
     /// <param name="lower">The bound that comes first in map order (the larger key when the map is reversed).</param>
     /// <param name="upper">The bound that comes last in map order (the smaller key when the map is reversed).</param>
-    /// <returns>The first node at or after <paramref name="lower"/> and the last node at or before
-    /// <paramref name="upper"/> in map order, or <c>(null, null)</c> if the range is empty.</returns>
+    /// <returns><c>Lower</c>: the first node at or after <paramref name="lower"/>. <c>Upper</c>: the last node at or before <paramref name="upper"/>.
+    /// Both are <see langword="null"/> if the range is empty.</returns>
     public (Node? Lower, Node? Upper) GetRange(TKey? lower, TKey? upper)
     {
         var lowerNode = this.GetLowerBound(lower);
@@ -1153,25 +1203,29 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     }
 
     /// <summary>
-    /// Enumerates nodes with the specified key in insertion order, without allocation.
+    /// Enumerates the nodes with the specified key in insertion order, without allocation.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <returns>An allocation-free enumerable over the matching nodes.</returns>
+    /// <returns>A struct for <c>foreach</c>. It is empty if the key does not exist.</returns>
+    /// <remarks>
+    /// Modifying the map during the enumeration, including removing the current node, makes the enumerator throw
+    /// <see cref="InvalidOperationException"/>.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public NodeEnumerable EnumerateNodes(TKey? key)
         => new(this, key);
 
     /// <summary>
-    /// Enumerates values with the specified key in insertion order, without allocation.
+    /// Enumerates the values with the specified key in insertion order, without allocation.
     /// </summary>
     /// <param name="key">The key.</param>
-    /// <returns>An allocation-free enumerable over the matching values.</returns>
+    /// <returns>A struct for <c>foreach</c>. It is empty if the key does not exist.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public MatchedValueEnumerable EnumerateValues(TKey? key)
         => new(this, key);
 
     /// <summary>
-    /// Enumerates the nodes of a duplicate-key group.
+    /// The nodes with one key, in insertion order. Returned by <see cref="EnumerateNodes(TKey)"/>.
     /// </summary>
     public readonly struct NodeEnumerable : IEnumerable<Node>
     {
@@ -1185,9 +1239,9 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
         }
 
         /// <summary>
-        /// Returns an enumerator that iterates through the collection.
+        /// Returns a struct enumerator over the matching nodes, for use by <c>foreach</c>.
         /// </summary>
-        /// <returns>An enumerator for the collection.</returns>
+        /// <returns>An enumerator positioned before the first node.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Enumerator GetEnumerator()
             => new(this.map, this.key);
@@ -1232,7 +1286,8 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
             /// <summary>
             /// Advances the enumerator to the next element.
             /// </summary>
-            /// <returns><see langword="true"/> if the enumerator was advanced; otherwise, <see langword="false"/>.</returns>
+            /// <returns><see langword="true"/> if the enumerator was advanced; <see langword="false"/> if it passed the end.</returns>
+            /// <exception cref="InvalidOperationException">The map was modified after the enumerator was created.</exception>
             public bool MoveNext()
             {
                 if (this.version != this.map.version)
@@ -1301,7 +1356,7 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     }
 
     /// <summary>
-    /// Enumerates the values of a duplicate-key group.
+    /// The values with one key, in insertion order. Returned by <see cref="EnumerateValues(TKey)"/>.
     /// </summary>
     public readonly struct MatchedValueEnumerable : IEnumerable<TValue>
     {
@@ -1315,9 +1370,9 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
         }
 
         /// <summary>
-        /// Returns an enumerator that iterates through the collection.
+        /// Returns a struct enumerator over the matching values, for use by <c>foreach</c>.
         /// </summary>
-        /// <returns>An enumerator for the collection.</returns>
+        /// <returns>An enumerator positioned before the first value.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Enumerator GetEnumerator()
             => new(this.map, this.key);
@@ -1355,7 +1410,8 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
             /// <summary>
             /// Advances the enumerator to the next element.
             /// </summary>
-            /// <returns><see langword="true"/> if the enumerator was advanced; otherwise, <see langword="false"/>.</returns>
+            /// <returns><see langword="true"/> if the enumerator was advanced; <see langword="false"/> if it passed the end.</returns>
+            /// <exception cref="InvalidOperationException">The map was modified after the enumerator was created.</exception>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public bool MoveNext()
                 => this.enumerator.MoveNext();
@@ -1377,9 +1433,9 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     #region Enumerator
 
     /// <summary>
-    /// Returns an allocation-free enumerator.
+    /// Returns a struct enumerator over the key-value pairs in map order, for use by <c>foreach</c>.
     /// </summary>
-    /// <returns>An enumerator for the collection.</returns>
+    /// <returns>An enumerator positioned before the first entry.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Enumerator GetEnumerator()
         => new(this);
@@ -1434,7 +1490,8 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
         /// <summary>
         /// Advances the enumerator to the next element.
         /// </summary>
-        /// <returns><see langword="true"/> if the enumerator was advanced; otherwise, <see langword="false"/>.</returns>
+        /// <returns><see langword="true"/> if the enumerator was advanced; <see langword="false"/> if it passed the end.</returns>
+        /// <exception cref="InvalidOperationException">The map was modified after the enumerator was created.</exception>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool MoveNext()
         {
@@ -1488,10 +1545,10 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     }
 
     /// <summary>
-    /// Provides a struct enumerable over the keys in map order.
+    /// A live view of the keys in map order. A key with several entries is repeated.
     /// </summary>
     /// <remarks>
-    /// Direct iteration avoids boxing; enumeration through an interface may allocate.
+    /// <c>foreach</c> over this struct does not allocate; enumerating through <see cref="IEnumerable{T}"/> (for example, with LINQ) boxes it.
     /// </remarks>
     public readonly struct KeyEnumerable : IEnumerable<TKey>
     {
@@ -1503,9 +1560,9 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
         }
 
         /// <summary>
-        /// Returns an enumerator that iterates through the collection.
+        /// Returns a struct enumerator over the keys, for use by <c>foreach</c>.
         /// </summary>
-        /// <returns>An enumerator for the collection.</returns>
+        /// <returns>An enumerator positioned before the first key.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Enumerator GetEnumerator()
             => new(this.map);
@@ -1555,7 +1612,8 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
             /// <summary>
             /// Advances the enumerator to the next element.
             /// </summary>
-            /// <returns><see langword="true"/> if the enumerator was advanced; otherwise, <see langword="false"/>.</returns>
+            /// <returns><see langword="true"/> if the enumerator was advanced; <see langword="false"/> if it passed the end.</returns>
+            /// <exception cref="InvalidOperationException">The map was modified after the enumerator was created.</exception>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public bool MoveNext()
             {
@@ -1610,10 +1668,10 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
     }
 
     /// <summary>
-    /// Provides a struct enumerable over the values in map order.
+    /// A live view of the values in map order.
     /// </summary>
     /// <remarks>
-    /// Direct iteration avoids boxing; enumeration through an interface may allocate.
+    /// <c>foreach</c> over this struct does not allocate; enumerating through <see cref="IEnumerable{T}"/> (for example, with LINQ) boxes it.
     /// </remarks>
     public readonly struct ValueEnumerable : IEnumerable<TValue>
     {
@@ -1625,9 +1683,9 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
         }
 
         /// <summary>
-        /// Returns an enumerator that iterates through the collection.
+        /// Returns a struct enumerator over the values, for use by <c>foreach</c>.
         /// </summary>
-        /// <returns>An enumerator for the collection.</returns>
+        /// <returns>An enumerator positioned before the first value.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Enumerator GetEnumerator()
             => new(this.map);
@@ -1677,7 +1735,8 @@ public class OrderedMultiMap<TKey, TValue> : IEnumerable<KeyValuePair<TKey, TVal
             /// <summary>
             /// Advances the enumerator to the next element.
             /// </summary>
-            /// <returns><see langword="true"/> if the enumerator was advanced; otherwise, <see langword="false"/>.</returns>
+            /// <returns><see langword="true"/> if the enumerator was advanced; <see langword="false"/> if it passed the end.</returns>
+            /// <exception cref="InvalidOperationException">The map was modified after the enumerator was created.</exception>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public bool MoveNext()
             {

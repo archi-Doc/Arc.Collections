@@ -7,28 +7,50 @@ using System.Runtime.CompilerServices;
 namespace Arc.Collections;
 
 /// <summary>
-/// Provides a thread-safe pool of reusable objects.
+/// A thread-safe pool that reuses objects created by a factory.
 /// </summary>
-/// <typeparam name="T">The type of the objects contained in the pool.</typeparam>
+/// <typeparam name="T">The type of the pooled objects.</typeparam>
 /// <remarks>
-/// Rent and Return are thread-safe; Dispose must not run concurrently with them.
-/// Returned objects implementing <see cref="IDisposable" /> are disposed when no slot is available.
-/// Disposing the pool disposes its cached objects. Return each rented object once.
+/// <b>Use when:</b> Objects are expensive to create or allocated frequently, and can be reset for reuse. To cache an object under a key, use
+/// <see cref="KeyedObjectCache{TKey, TObject}"/>.<br/>
+/// <b>Reset:</b> The pool does not reset objects. Clear any state that the next renter must not see before calling <see cref="Return(T)"/>.<br/>
+/// <b>Return once:</b> Returning the same object twice is not detected and gives it to two renters. Not returning an object is harmless; it is
+/// garbage collected.<br/>
+/// <b>Disposal:</b> <see cref="Return(T)"/> disposes an <see cref="IDisposable"/> object when the pool is full, and <see cref="Dispose"/> disposes
+/// the objects in the pool.<br/>
+/// <b>Thread safety:</b> <see cref="Rent"/> and <see cref="Return(T)"/> can be called concurrently. <see cref="Dispose"/> must not overlap them.
 /// </remarks>
+/// <example>
+/// <code>
+/// var pool = new ObjectPool&lt;StringBuilder&gt;(static () =&gt; new StringBuilder());
+/// var sb = pool.Rent();
+/// try
+/// {
+///     sb.Append("text");
+///     Console.WriteLine(sb.ToString()); // text
+/// }
+/// finally
+/// {
+///     sb.Clear(); // The pool does not reset objects.
+///     pool.Return(sb);
+/// }
+/// </code>
+/// </example>
 public sealed class ObjectPool<T> : IDisposable
     where T : class
 {
     /// <summary>
-    /// The default maximum number of objects kept in the pool.
+    /// The default number of objects the pool retains.
     /// </summary>
     public const int DefaultPoolSize = 32;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="ObjectPool{T}"/> class.
+    /// Initializes a new instance of the <see cref="ObjectPool{T}"/> class that is empty. Objects are created on demand by <see cref="Rent"/>.
     /// </summary>
-    /// <param name="factory">A thread-safe factory that creates a distinct instance on each call.</param>
-    /// <param name="poolSize">The requested maximum number of objects in the pool.<br/>
-    /// Rounded up to a power of two and clamped between 2 and <see cref="CircularQueue{T}.MaximumCapacity"/>.</param>
+    /// <param name="factory">Creates an object when the pool is empty. It must be thread-safe and return a new, non-null instance on each
+    /// call.</param>
+    /// <param name="poolSize">The number of objects to retain, rounded up to a power of two (at least 2). This does not limit how many objects can be
+    /// rented.</param>
     /// <exception cref="ArgumentNullException"><paramref name="factory"/> is <see langword="null"/>.</exception>
     public ObjectPool(Func<T> factory, int poolSize = DefaultPoolSize)
     {
@@ -39,7 +61,7 @@ public sealed class ObjectPool<T> : IDisposable
     #region FieldAndProperty
 
     /// <summary>
-    /// Gets the maximum number of objects in the pool.
+    /// Gets the maximum number of objects the pool retains.
     /// </summary>
     public int PoolSize => this.queue.Capacity;
 
@@ -49,9 +71,10 @@ public sealed class ObjectPool<T> : IDisposable
     #endregion
 
     /// <summary>
-    /// Rents an available instance, or calls the factory when the pool is empty.
+    /// Gets an object from the pool, or creates one with the factory if the pool is empty.
     /// </summary>
-    /// <returns>An instance of type <typeparamref name="T"/>.</returns>
+    /// <returns>An object that the caller owns until it calls <see cref="Return(T)"/>. A reused object is in the state in which it was
+    /// returned.</returns>
     /// <exception cref="ObjectDisposedException">The pool has been disposed.</exception>
     /// <exception cref="InvalidOperationException">The factory returned <see langword="null"/>.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -68,11 +91,9 @@ public sealed class ObjectPool<T> : IDisposable
     }
 
     /// <summary>
-    /// Returns an instance to the pool, or disposes it if it implements <see cref="IDisposable"/> and no slot is available.<br/>
-    /// Forgetting to return is not fatal, but may lead to decreased performance.<br/>
-    /// Do not call this method multiple times on the same instance.
+    /// Returns an object to the pool. If the pool is full, the object is dropped, and disposed if it implements <see cref="IDisposable"/>.
     /// </summary>
-    /// <param name="instance">The instance to return to the pool. Must not be <see langword="null"/>.</param>
+    /// <param name="instance">The object to return. Do not use it, or return it again, after this call.</param>
     /// <exception cref="ArgumentNullException"><paramref name="instance"/> is <see langword="null"/>.</exception>
     /// <exception cref="ObjectDisposedException">The pool has been disposed; <paramref name="instance"/> is not disposed.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
