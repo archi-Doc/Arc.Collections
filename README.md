@@ -2,7 +2,7 @@
 
 ![Nuget](https://img.shields.io/nuget/v/Arc.Collections) ![Build and Test](https://github.com/archi-Doc/Arc.Collections/workflows/Build%20and%20Test/badge.svg)
 
-日本語ドキュメントは[こちら](doc/README.jp.md)
+日本語ドキュメントは[こちら](https://github.com/archi-Doc/Arc.Collections/blob/main/doc/README.jp.md)
 
 - [Overview](#overview)
 - [Quick start](#quick-start)
@@ -445,4 +445,4 @@ I know it's reinventing the wheel, but these classes are necessary for implement
 ### Links and license
 
 - NuGet: [Arc.Collections](https://www.nuget.org/packages/Arc.Collections)
-- License: [MIT License](LICENSE)
+- License: [MIT License](https://github.com/archi-Doc/Arc.Collections/blob/main/LICENSE)
